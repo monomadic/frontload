@@ -1,0 +1,45 @@
+#!/bin/sh
+# Bring in upstream craft-libs changes.
+#
+# crates/media keeps craft-media's own history: its upstream commits are
+# split out of craft-libs with git subtree (the split is deterministic, so
+# each sync shares history with the last) and merged in. The test support
+# crates have no history here; their upstream diff comes in as one commit.
+# UPSTREAM holds the craft-libs commit the last sync reached.
+#
+#   scripts/sync-upstream            sync to craft-libs main
+#   scripts/sync-upstream <commit>   sync to that commit
+set -eu
+url=https://github.com/storytold/craft-libs.git
+cd "$(git rev-parse --show-toplevel)"
+if [ -n "$(git status --porcelain)" ]; then
+  echo "working tree not clean" >&2; exit 1
+fi
+from=$(cat UPSTREAM)
+cache=$(git rev-parse --git-common-dir)/craft-libs
+if [ ! -d "$cache" ]; then
+  git clone -q --filter=blob:none --single-branch -b main --no-checkout "$url" "$cache"
+fi
+git -C "$cache" fetch -q origin main
+to=$(git -C "$cache" rev-parse "${1:-FETCH_HEAD}")
+short=$(echo "$to" | cut -c1-9)
+
+echo "splitting crates/media out of craft-libs (takes a few minutes)"
+split=$(git -C "$cache" subtree split -q --prefix=crates/media "$to")
+git -C "$cache" rev-list --objects --missing=print "$split" | sed -n 's/^?//p' \
+  | git -C "$cache" -c fetch.negotiationAlgorithm=noop fetch -q origin --no-tags --no-write-fetch-head --filter=blob:none --stdin
+git fetch -q "$cache" "$split"
+if ! git merge-base --is-ancestor FETCH_HEAD HEAD; then
+  git subtree merge -q --prefix=crates/media FETCH_HEAD -m "Sync crates/media with craft-libs $short" -m "Upstream: $to"
+fi
+
+patch=$(mktemp)
+trap 'rm -f "$patch"' EXIT
+git -C "$cache" diff --binary "$from" "$to" -- crates/media-testkit crates/testkit > "$patch"
+if [ -s "$patch" ]; then
+  git apply -3 --index "$patch"
+fi
+echo "$to" > UPSTREAM
+git add UPSTREAM
+git commit -q -m "Sync test support with craft-libs $short" -m "Upstream: $to"
+echo "synced to $to"
