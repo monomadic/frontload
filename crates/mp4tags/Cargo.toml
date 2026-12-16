@@ -1,0 +1,11 @@
+[package]
+name = "mp4tags"
+description = "Write mdta keys in an MP4/MOV moov without splitting a key from its item; carries everything else through untouched. From tagform."
+version.workspace = true
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+mp4box = { version = "0.14", default-features = false, features = ["edit"] }
