@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/media", "crates/media-testkit", "crates/testkit"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/monomadic/frontload"
+
+[workspace.dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+proptest = "1.7"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+log = "0.4"
+skrifa = "0.47"
+kurbo = "0.13"
+craft-media-testkit = { path = "crates/media-testkit" }
+craft-testkit = { path = "crates/testkit" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
