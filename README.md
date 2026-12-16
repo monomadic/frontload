@@ -19,6 +19,9 @@ the file will be (`Plan`) so the reserve fits.
 |---|---|
 | `crates/frontload` | The crate apps depend on: policy writers, `probe`, `check`. |
 | `crates/media` | `craft-media`, forked from [storytold/craft-libs](https://github.com/storytold/craft-libs): the demuxers and muxers. Patched here for the policy; otherwise kept close to upstream. |
+| `crates/fastmkv` | MKV tag, title and rotation edits in place, and `measure`; `frontload::mkv::edit`. Folded in from monomadic/fastmkv with its history (`git subtree pull --prefix=crates/fastmkv`). |
+| `crates/moover` | Lossless MP4/MOV copy and remux, and output validation; `frontload::mp4::copy`. Folded in from monomadic/moover with its history (`git subtree pull --prefix=crates/moover`). |
+| `crates/mp4tags` | tagform's `mdta` key writer; `frontload::mp4::tags`. |
 | `crates/media-testkit`, `crates/testkit` | Test support for `crates/media`, from the same place. |
 
 ## Upstream

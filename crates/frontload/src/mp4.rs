@@ -10,6 +10,13 @@ pub use craft_media::isobmff::{
 
 use craft_media::isobmff::Mp4Writer;
 
+/// Copy and remux MP4/MOV without losing unknown boxes, and validate finished output: [`moover`].
+pub use moover as copy;
+
+/// Write `mdta` keys (Apple's `moov/meta` or ffmpeg's `moov/udta/meta`) with each key and its
+/// item kept together: [`mp4tags`], from tagform.
+pub use mp4tags as tags;
+
 /// Bytes of sample table allowed per sample: `stsz` (4), `stts` (8), `ctts` (8), `stss` (4) and a
 /// 64-bit chunk offset (8), as if no two samples shared an entry. Real tables are smaller, so a
 /// reserve sized with this always holds the `moov`, and what is left stays free for metadata.
