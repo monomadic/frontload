@@ -26,14 +26,18 @@ the file will be (`Plan`) so the reserve fits.
 
 ## Upstream
 
-`UPSTREAM` names the craft-libs commit `crates/media` matches. To bring in later upstream changes:
+`crates/media` carries craft-media's own history: its 253 upstream commits, split out of
+craft-libs with `git subtree`. `UPSTREAM` names the craft-libs commit the last sync reached. To
+bring in later upstream changes:
 
 ```bash
 scripts/sync-upstream
 ```
 
-It applies the upstream diff of the forked paths as one commit and lists the upstream commits it
-covers. Conflicts with the policy patches are left for you to resolve, as with any merge.
+It merges craft-media's new upstream commits into `crates/media` as history, and applies the
+test support crates' upstream diff as one commit. The first run clones craft-libs (blobless,
+about ten minutes); every run spends a few minutes on the split. Conflicts with the policy
+patches are left for you to resolve, as with any merge.
 
 ## License
 
