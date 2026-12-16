@@ -216,7 +216,7 @@ fn writer_uses_co64_and_largesize_mdat_past_4_gib() {
 /// A one-track file written with options spelled out field by field, as code outside the crate may:
 /// a new public field in [`WriterOptions`] stops this from compiling.
 fn small_file() -> Vec<u8> {
-    let opts = WriterOptions { brand: Brand::Mp4, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new() };
+    let opts = WriterOptions { brand: Brand::Mp4, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new(), reserve_moov: 0 };
     let mut w = Mp4Writer::new(Cursor::new(Vec::new()), opts).unwrap();
     let t = w.add_track(TrackConfig::new(entry(0), 12800)).unwrap();
     w.write_sample(t, WriteSample { data: &[1; 8], duration: 512, composition_offset: 0, is_sync: true }).unwrap();

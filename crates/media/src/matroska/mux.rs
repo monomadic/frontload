@@ -157,6 +157,11 @@ pub struct MuxOptions {
     pub title: Option<String>,
     /// `WritingApp` string recorded in the Segment `Info`.
     pub writing_app: String,
+    /// Bytes reserved in a Void right after `Tracks` (0: none). [`MkvWriter::finish`] puts the
+    /// Cues there when they fit, with a Void over the rest: a reader then finds the whole index
+    /// in the file's first bytes, and the Void left over is room to add or edit tags in place.
+    /// Cues that do not fit go after the clusters, and the reserve stays a Void.
+    pub reserve_bytes: u64,
 }
 
 impl Default for MuxOptions {
@@ -169,6 +174,7 @@ impl Default for MuxOptions {
             max_lace_frames: 8,
             title: None,
             writing_app: "craft-media".into(),
+            reserve_bytes: 0,
         }
     }
 }
@@ -267,6 +273,9 @@ struct Pending {
 
 const SEEK_HEAD_SPACE: usize = 128;
 
+/// Bytes of a `Duration` element holding an 8-byte float: ID (2), size (1), value (8).
+const DURATION_ELEMENT_LEN: usize = 11;
+
 /// Streaming Matroska/WebM writer.
 pub struct MkvWriter<W: Write + Seek> {
     w: W,
@@ -275,7 +284,10 @@ pub struct MkvWriter<W: Write + Seek> {
     segment_size_pos: u64,
     segment_data_start: u64,
     seek_head_pos: u64,
+    /// Where Info holds an 11-byte Void that [`finish`](Self::finish) turns into `Duration`.
     duration_pos: u64,
+    /// Start and length of the Void reserved after `Tracks` (length 0: none).
+    reserve: (u64, u64),
     info_pos: u64,
     tracks_pos: u64,
     cluster: Vec<u8>,
@@ -338,8 +350,10 @@ impl<W: Write + Seek> MkvWriter<W> {
         if let Some(t) = &opts.title {
             el_str(&mut info, TITLE, t);
         }
-        let dur_off_in_info = info.len() + 2 + 1; // ID (2) + size (1)
-        el_float(&mut info, DURATION, 0.0);
+        // Room for Duration, held by a Void until `finish` knows it: a file that is never
+        // finished then has no Duration (unknown) rather than a Duration of 0.
+        let dur_off_in_info = info.len();
+        void(&mut info, DURATION_ELEMENT_LEN);
         write_id(&mut out, INFO);
         write_size(&mut out, info.len() as u64, 1);
         let duration_pos = base + out.len() as u64 + dur_off_in_info as u64;
@@ -407,6 +421,15 @@ impl<W: Write + Seek> MkvWriter<W> {
             el(&mut tr, TRACK_ENTRY, &e);
         }
         el(&mut out, TRACKS, &tr);
+        let reserve_pos = base + out.len() as u64;
+        let reserve_len = match opts.reserve_bytes {
+            0 => 0,
+            n => {
+                let n = usize::try_from(n).map_err(|_| Error::Invalid("reserve too large".into()))?.max(2);
+                void(&mut out, n);
+                n as u64
+            }
+        };
         w.write_all(&out)?;
         let has_video = tracks.iter().any(|t| t.kind == TrackKind::Video);
         let n = tracks.len();
@@ -418,6 +441,7 @@ impl<W: Write + Seek> MkvWriter<W> {
             segment_data_start,
             seek_head_pos,
             duration_pos,
+            reserve: (reserve_pos, reserve_len),
             info_pos,
             tracks_pos,
             cluster: Vec::new(),
@@ -637,10 +661,25 @@ impl<W: Write + Seek> MkvWriter<W> {
             el(&mut cues, CUE_POINT, &cp);
         }
         let has_cues = !cues.is_empty();
+        let mut cues_pos = cues_pos;
         if has_cues {
             let mut out = Vec::new();
             el(&mut out, CUES, &cues);
-            self.w.write_all(&out)?;
+            let (at, room) = self.reserve;
+            let len = out.len() as u64;
+            if len == room || len + 2 <= room {
+                // Into the reserve, with a Void over what is left of it.
+                let rest = room - len;
+                if rest > 0 {
+                    void(&mut out, usize::try_from(rest).map_err(|_| Error::Invalid("reserve too large".into()))?);
+                }
+                self.w.seek(SeekFrom::Start(at))?;
+                self.w.write_all(&out)?;
+                self.w.seek(SeekFrom::Start(cues_pos))?;
+                cues_pos = at;
+            } else {
+                self.w.write_all(&out)?;
+            }
         }
         let end = self.w.stream_position()?;
         // SeekHead
@@ -666,10 +705,14 @@ impl<W: Write + Seek> MkvWriter<W> {
         void(&mut out, rest);
         self.w.seek(SeekFrom::Start(self.seek_head_pos))?;
         self.w.write_all(&out)?;
-        // Duration
-        let dur = self.end_ns as f64 / self.opts.timestamp_scale as f64;
-        self.w.seek(SeekFrom::Start(self.duration_pos))?;
-        self.w.write_all(&dur.to_be_bytes())?;
+        // Duration, over its Void, only when there is one to state: 0 would read as unknown.
+        if self.end_ns > 0 {
+            let mut d = Vec::new();
+            el_float(&mut d, DURATION, self.end_ns as f64 / self.opts.timestamp_scale as f64);
+            debug_assert_eq!(d.len(), DURATION_ELEMENT_LEN);
+            self.w.seek(SeekFrom::Start(self.duration_pos))?;
+            self.w.write_all(&d)?;
+        }
         // Segment size
         let mut sz = Vec::new();
         write_size(&mut sz, end - self.segment_data_start, 8);
