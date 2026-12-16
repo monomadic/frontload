@@ -31,12 +31,18 @@ pub struct WriterOptions {
     pub chapters: Vec<Chapter>,
     /// Additional compatible brands appended to the `ftyp` box (for example `*b"av01"`).
     pub compatible_brands: Vec<[u8; 4]>,
+    /// Bytes reserved in a `free` box right after `ftyp` (0: none). [`Mp4Writer::finish`] and
+    /// [`Mp4Writer::finish_faststart`] write the `moov` there when it fits with room for a `free`
+    /// box after it: the index is at the front with no media moved, and the `free` box left over
+    /// is room to edit metadata in place. A `moov` that does not fit goes after `mdat` (or is
+    /// moved to the front by `finish_faststart`), and the reserve stays a `free` box.
+    pub reserve_moov: u64,
 }
 
 impl WriterOptions {
     /// Options for `brand` with a 1000 ticks-per-second movie timescale and no metadata.
     pub fn new(brand: Brand) -> Self {
-        WriterOptions { brand, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new() }
+        WriterOptions { brand, movie_timescale: 1000, metadata: Vec::new(), chapters: Vec::new(), compatible_brands: Vec::new(), reserve_moov: 0 }
     }
 }
 

@@ -1,0 +1,33 @@
+//! One codebase for reading and writing MKV, MP4 and MOV.
+//!
+//! Every app in the ecosystem reads and writes containers through this crate, and the crate
+//! holds the container policy so no app has to:
+//!
+//! - **Reserve space up front.** An MKV file gets a Void right after `Tracks` that holds the
+//!   Cues and leaves room for tags. An MP4 or MOV file gets its `moov` at the front, in space
+//!   reserved from the expected sample count, followed by a `free` box.
+//! - **Never write a Duration of 0.** A Matroska Duration of 0 reads as unknown, so a writer
+//!   leaves Duration out until it knows a real one.
+//! - **Never write fragmented MP4.** Only the progressive writer is offered.
+//! - **Readers treat a Duration of 0 as unknown.**
+//!
+//! The point is fast seeking on slow network drives (the whole index is in the first bytes)
+//! and editing metadata in place (the spare room absorbs the change, nothing is rewritten).
+//!
+//! The demuxers and muxers come from `craft-media`, forked from
+//! [storytold/craft-libs](https://github.com/storytold/craft-libs) into `crates/media`.
+//! [`check`] verifies a file against the policy. See `POLICY.md` for the rules in full.
+
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod check;
+pub mod mkv;
+pub mod mp4;
+pub mod probe;
+
+pub use check::{Finding, Report, check};
+pub use probe::{Container, Info, probe};
+
+/// The underlying demuxers and muxers, for what this crate does not wrap. Writing through them
+/// directly bypasses the policy.
+pub use craft_media as media;

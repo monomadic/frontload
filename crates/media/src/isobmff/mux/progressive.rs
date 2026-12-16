@@ -24,6 +24,8 @@ pub struct Mp4Writer<W: Write + Seek> {
     /// The writer's position when the file was begun: chunk offsets count from here, the first
     /// byte of the file, wherever in the writer that is.
     start: u64,
+    /// Offset and length of the `free` box reserved for the `moov` (length 0: none).
+    reserve: (u64, u64),
     /// Offset of the placeholder box (8 bytes) preceding the mdat header.
     pad_pos: u64,
     mdat_pos: u64,
@@ -40,6 +42,16 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let start = w.stream_position()?;
         let mut b = BoxBuf::new();
         write_ftyp(&mut b, opts.brand, &opts.compatible_brands);
+        let reserve_off = b.len() as u64;
+        let reserve_len = match opts.reserve_moov {
+            0 => 0,
+            n => {
+                let n = n.max(8);
+                let zeros = vec![0u8; usize::try_from(n - 8).map_err(|_| Error::Mux("reserve too large".into()))?];
+                free_box(&mut b, &zeros)?;
+                n
+            }
+        };
         let pad = b.len() as u64;
         b.leaf(if opts.brand == Brand::Mov { b"wide" } else { b"free" }, &[]);
         let mdat = b.len() as u64;
@@ -49,7 +61,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let pos = start.checked_add(b.len() as u64).ok_or_else(|| Error::Mux("the writer's position leaves no room for a file".into()))?;
         let (pad_pos, mdat_pos) = (start + pad, start + mdat);
         w.write_all(&b.buf)?;
-        Ok(Mp4Writer { w, opts, creation_time: 0, tracks: Vec::new(), start, pad_pos, mdat_pos, pos, last_track: None, chapters: Vec::new() })
+        let reserve = (start + reserve_off, reserve_len);
+        Ok(Mp4Writer { w, opts, creation_time: 0, tracks: Vec::new(), start, reserve, pad_pos, mdat_pos, pos, last_track: None, chapters: Vec::new() })
     }
 
     /// Set the creation and modification time of the movie and its tracks (`mvhd`, `tkhd`, `mdhd`),
@@ -283,13 +296,34 @@ impl<W: Write + Seek> Mp4Writer<W> {
         Ok(b.buf)
     }
 
-    /// Finish the file with `moov` after `mdat`. Returns the underlying writer.
+    /// Finish the file: `moov` in the reserved space when it fits
+    /// ([`WriterOptions::reserve_moov`]), otherwise after `mdat`. Returns the underlying writer.
     pub fn finish(mut self) -> Result<W> {
         self.finish_mdat()?;
         let moov = self.build_moov(0, false)?;
-        self.w.write_all(&moov)?;
+        if !self.moov_in_reserve(&moov)? {
+            self.w.write_all(&moov)?;
+        }
         self.w.flush()?;
         Ok(self.w)
+    }
+
+    /// Write `moov` into the reserve followed by a `free` box over the rest, if both fit. The
+    /// writer is left at the end of the file either way.
+    fn moov_in_reserve(&mut self, moov: &[u8]) -> Result<bool> {
+        let (at, room) = self.reserve;
+        let len = moov.len() as u64;
+        if room == 0 || len + 8 > room {
+            return Ok(false);
+        }
+        let mut b = BoxBuf::new();
+        b.buf.extend_from_slice(moov);
+        let zeros = vec![0u8; usize::try_from(room - len - 8).map_err(|_| Error::Mux("reserve too large".into()))?];
+        free_box(&mut b, &zeros)?;
+        self.w.seek(SeekFrom::Start(at))?;
+        self.w.write_all(&b.buf)?;
+        self.w.seek(SeekFrom::Start(self.pos))?;
+        Ok(true)
     }
 }
 
@@ -311,6 +345,12 @@ impl<W: Read + Write + Seek> Mp4Writer<W> {
 
     fn move_index_to_front(&mut self, mut progress: impl FnMut(u64, u64) -> bool) -> Result<bool> {
         self.finish_mdat()?;
+        // A reserve that holds the `moov` makes the shift unnecessary.
+        let in_place = self.build_moov(0, false)?;
+        if self.moov_in_reserve(&in_place)? {
+            self.w.flush()?;
+            return Ok(true);
+        }
         let (start, end) = (self.pad_pos, self.pos);
         let total = end - start;
         if !progress(0, total) {
@@ -349,4 +389,22 @@ impl<W: Read + Write + Seek> Mp4Writer<W> {
         self.w.flush()?;
         Ok(true)
     }
+}
+
+/// Append a `free` box holding `payload`, with a 64-bit size when it needs one.
+fn free_box(b: &mut BoxBuf, payload: &[u8]) -> Result<()> {
+    let total = payload.len() as u64 + 8;
+    if let Ok(size) = u32::try_from(total) {
+        b.buf.extend_from_slice(&size.to_be_bytes());
+        b.buf.extend_from_slice(b"free");
+        b.buf.extend_from_slice(payload);
+    } else {
+        // A large-size header takes 8 more bytes, so the payload shrinks by 8 to keep the total.
+        let body = payload.get(8..).ok_or_else(|| Error::Mux("reserve too small".into()))?;
+        b.buf.extend_from_slice(&1u32.to_be_bytes());
+        b.buf.extend_from_slice(b"free");
+        b.buf.extend_from_slice(&total.to_be_bytes());
+        b.buf.extend_from_slice(body);
+    }
+    Ok(())
 }
