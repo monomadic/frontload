@@ -114,8 +114,6 @@ pub mod deadline;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixtures;
 pub mod fonts;
-#[cfg(feature = "geom")]
-pub mod geom;
 pub mod guards;
 pub mod hostile;
 #[cfg(feature = "image")]
@@ -136,8 +134,6 @@ pub mod sample_damage;
 pub mod serial;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod skip;
-#[cfg(feature = "geom")]
-pub mod strategies;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod temp;
 
