@@ -1,0 +1,91 @@
+//! Matroska and WebM: reading, and a writer that always reserves room at the front.
+
+use std::io::{Seek, Write};
+
+pub use craft_media::matroska::{
+    BlockAdditionMapping, Codec, Demuxer, Error, LacingMode, MkvFile, MuxOptions, OpenOptions, Packet, Result, Track, TrackKind, TrackSpec, open,
+    open_with,
+};
+
+use craft_media::matroska::MkvWriter;
+
+/// Edit tags, title and display rotation in place, and measure length and frame rate from the
+/// blocks, without touching the clusters: [`fastmkv`].
+pub use fastmkv as edit;
+
+/// Bytes allowed for one cue point: CuePoint, CueTime and CueTrackPositions with an 8-byte
+/// cluster position come to 27; the rest is slack.
+const CUE_POINT_BYTES: u64 = 32;
+
+/// Room for tags left in the reserve by default.
+pub const DEFAULT_TAG_ROOM: u64 = 16 * 1024;
+
+/// What the writer is told about the file ahead of time, to size the front reserve.
+#[derive(Clone, Copy, Debug)]
+pub struct Plan {
+    /// How long the file is expected to run, in nanoseconds. Cues for a longer file may not fit
+    /// the reserve, and then go after the clusters.
+    pub expected_duration_ns: u64,
+    /// Room for tags on top of the Cues.
+    pub tag_room: u64,
+}
+
+impl Plan {
+    /// A plan for a file of `expected_duration_ns`, with the default tag room.
+    pub fn new(expected_duration_ns: u64) -> Self {
+        Self { expected_duration_ns, tag_room: DEFAULT_TAG_ROOM }
+    }
+}
+
+/// Bytes to reserve after `Tracks` for the Cues of a file of `expected_duration_ns`, plus
+/// `tag_room`. The writer starts a cluster about every `cluster_duration_ns` and cues each cued
+/// track once per cluster: video tracks, or every track when there is no video.
+pub fn reserve_for(expected_duration_ns: u64, cluster_duration_ns: u64, cued_tracks: u64, tag_room: u64) -> u64 {
+    let clusters = expected_duration_ns.div_ceil(cluster_duration_ns.max(1)) + 1;
+    let cues = clusters.saturating_mul(cued_tracks.max(1)).saturating_mul(CUE_POINT_BYTES);
+    // A quarter more for clusters cut short, and room for the Cues and Void headers.
+    cues.saturating_add(cues / 4).saturating_add(tag_room).saturating_add(64)
+}
+
+/// A Matroska writer that reserves room after `Tracks` for the Cues and tags, and writes
+/// Duration only once it is known.
+pub struct Writer<W: Write + Seek> {
+    inner: MkvWriter<W>,
+}
+
+impl<W: Write + Seek> Writer<W> {
+    /// Start a file. The reserve is the larger of `opts.reserve_bytes` and what `plan` needs.
+    pub fn new(w: W, tracks: Vec<TrackSpec>, mut opts: MuxOptions, plan: Plan) -> Result<Self> {
+        let videos = tracks.iter().filter(|t| t.kind == TrackKind::Video).count() as u64;
+        let cued = if videos > 0 { videos } else { tracks.len() as u64 };
+        let need = reserve_for(plan.expected_duration_ns, opts.cluster_duration_ns, cued, plan.tag_room);
+        opts.reserve_bytes = opts.reserve_bytes.max(need);
+        if opts.writing_app == "craft-media" {
+            opts.writing_app = "frontload".into();
+        }
+        Ok(Self { inner: MkvWriter::new(w, tracks, opts)? })
+    }
+
+    /// Add one frame; see [`MkvWriter::write_frame`].
+    pub fn write_frame(&mut self, track: usize, pts_ns: i64, keyframe: bool, data: &[u8], duration_ns: Option<u64>) -> Result<()> {
+        self.inner.write_frame(track, pts_ns, keyframe, data, duration_ns)
+    }
+
+    /// Add one frame with a `DiscardPadding`; see [`MkvWriter::write_frame_with_discard_padding`].
+    pub fn write_frame_with_discard_padding(
+        &mut self,
+        track: usize,
+        pts_ns: i64,
+        keyframe: bool,
+        data: &[u8],
+        duration_ns: Option<u64>,
+        discard_padding_ns: i64,
+    ) -> Result<()> {
+        self.inner.write_frame_with_discard_padding(track, pts_ns, keyframe, data, duration_ns, discard_padding_ns)
+    }
+
+    /// Write the Cues (into the reserve when they fit), the SeekHead and Duration.
+    pub fn finish(self) -> Result<W> {
+        self.inner.finish()
+    }
+}

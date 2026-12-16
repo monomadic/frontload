@@ -259,7 +259,8 @@ pub(crate) fn parse_info(d: &[u8]) -> SegmentInfo {
                     info.timestamp_scale = v;
                 }
             }
-            DURATION => info.duration = Some(float(e.data)).filter(|v| v.is_finite() && *v >= 0.0),
+            // A Duration of 0 states nothing: the length is unknown, as with no Duration at all.
+            DURATION => info.duration = Some(float(e.data)).filter(|v| v.is_finite() && *v > 0.0),
             TITLE => info.title = Some(string(e.data)),
             MUXING_APP => info.muxing_app = string(e.data),
             WRITING_APP => info.writing_app = string(e.data),

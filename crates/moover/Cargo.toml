@@ -1,0 +1,14 @@
+[package]
+name = "moover"
+version = "0.1.0"
+edition = "2024"
+description = "Resize a box inside an MP4/MOV without breaking the file: chunk-offset fixup and verbatim preservation of every box it does not understand."
+repository = "https://github.com/monomadic/moover"
+license = "MIT OR Apache-2.0"
+keywords = ["mp4", "mov", "isobmff", "metadata", "quicktime"]
+categories = ["multimedia::video", "parser-implementations"]
+
+[dependencies]
+mp4-atom = "0.15"
+
+[dev-dependencies]

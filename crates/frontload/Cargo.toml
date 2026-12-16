@@ -1,0 +1,17 @@
+[package]
+name = "frontload"
+description = "Read and write MKV, MP4 and MOV with the index and spare room reserved at the front: fast seeking on slow drives, and metadata edits in place."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+fastmkv = { path = "../fastmkv" }
+moover = { path = "../moover" }
+mp4tags = { path = "../mp4tags" }
+craft-media = { path = "../media", default-features = false, features = ["isobmff", "matroska"] }
+
+[lints]
+workspace = true
