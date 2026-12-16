@@ -1,0 +1,36 @@
+#!/bin/sh
+# Bring in upstream craft-libs changes to the imported crates as one
+# commit whose message lists the upstream commits it covers. UPSTREAM holds the last
+# craft-libs commit already replayed. Run on a clean branch:
+#   scripts/sync-upstream            sync up to craft-libs main
+#   scripts/sync-upstream <commit>   stop at that commit
+set -eu
+url=https://github.com/storytold/craft-libs.git
+paths="crates/media crates/media-testkit crates/testkit"
+cd "$(git rev-parse --show-toplevel)"
+if [ -n "$(git status --porcelain)" ]; then
+  echo "working tree not clean" >&2; exit 1
+fi
+from=$(cat UPSTREAM)
+cache=$(git rev-parse --git-common-dir)/craft-libs
+if [ ! -d "$cache" ]; then
+  git init -q --bare "$cache"
+  git -C "$cache" remote add origin "$url"
+  git -C "$cache" config remote.origin.promisor true
+  git -C "$cache" config remote.origin.partialclonefilter blob:none
+fi
+since=$(git log -1 --format=%cI HEAD 2>/dev/null)
+git -C "$cache" fetch -q --filter=blob:none --shallow-since="$(git -C "$cache" log -1 --format=%cI "$from" 2>/dev/null || echo "$since")" origin main 2>/dev/null \
+  || git -C "$cache" fetch -q --filter=blob:none --depth=2000 origin main
+to=${1:-$(git -C "$cache" rev-parse FETCH_HEAD)}
+git -C "$cache" cat-file -e "$from^{commit}" || { echo "upstream $from not fetched; deepen $cache" >&2; exit 1; }
+subjects=$(git -C "$cache" log --format='- %s (%h)' --first-parent "$from..$to" -- $paths)
+patch=$(mktemp)
+trap 'rm -f "$patch"' EXIT
+git -C "$cache" diff --binary "$from" "$to" -- $paths > "$patch"
+if [ ! -s "$patch" ]; then echo "nothing to sync"; exit 0; fi
+git apply -3 --index "$patch"
+echo "$to" > UPSTREAM
+git add UPSTREAM
+git commit -q -m "Sync craft-libs to $(echo "$to" | cut -c1-9)" -m "Upstream changes to $paths:" -m "$subjects" -m "Upstream: $to"
+echo "synced to $to"
