@@ -86,6 +86,12 @@ fn offsets_past_4_gib_widen_the_chunk_tables() {
     assert!(r.widened);
     assert!(std::fs::metadata(&dst).unwrap().len() > u64::from(u32::MAX));
     assert!(verify(&src, &dst).unwrap().lossless());
+    let read = || frontload::mp4::open(std::fs::File::open(&dst).unwrap()).unwrap().tracks[0].samples[0].offset;
+    let offset = read();
+    assert!(offset > u64::from(u32::MAX));
+    frontload::tags::set_common(&dst, &Default::default(), "title", "Large").unwrap();
+    assert_eq!(read(), offset);
+    assert_eq!(frontload::verify::packets(&src).unwrap()[0].packets, frontload::verify::packets(&dst).unwrap()[0].packets);
     std::fs::remove_file(&dst).unwrap();
 }
 
