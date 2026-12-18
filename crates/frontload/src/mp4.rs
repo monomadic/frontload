@@ -10,8 +10,12 @@ pub use craft_media::isobmff::{
 
 use craft_media::isobmff::Mp4Writer;
 
-/// Validate finished MP4/MOV output: [`moover`]. Its lossless copier is planned but not written.
-pub use moover as copy;
+/// Lossless copy with the `moov` at the front and spare room after it.
+#[path = "mp4_copy.rs"]
+pub mod copy;
+
+/// Structural checks of finished MP4/MOV output: [`moover`].
+pub use moover as validate;
 
 /// Write `mdta` keys (Apple's `moov/meta` or ffmpeg's `moov/udta/meta`) with each key and its
 /// item kept together: [`mp4tags`], from tagform.

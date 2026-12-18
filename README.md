@@ -10,12 +10,18 @@ let info = probe(path)?;           // container, and duration (None when unknown
 let report = check(path)?;         // every policy rule the file breaks
 let diff = frontload::verify::verify(source, copy)?;   // did the copy keep every packet and tag?
 frontload::mkv::write_plan(&edit_plan)?;              // a tag edit that survives a power cut
+frontload::mp4::copy::copy(src, dst, Default::default())?; // lossless copy, moov in front
 ```
 
 `frontload::inplace` makes small edits safe. On APFS it clones the file, edits the clone and
 renames it over the original, so a failure leaves the file fully old or fully new. Elsewhere
 (exFAT, SMB, NFS) it saves the old bytes to a hidden journal beside the file first, and
-`inplace::recover` puts them back after a failure. Every write recovers first, and `check`
+`inplace::recover` puts them back after a failure.
+
+`frontload::mp4::copy` copies an MP4 or MOV file without remuxing: every box but the `moov` and
+padding is carried byte for byte, chunk offsets are corrected (and widened to `co64` past 4 GiB),
+and the `moov` goes in front with spare room after it. Fragmented files come out as normal ones.
+Each copy is checked with `verify` before it is kept. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
@@ -28,7 +34,7 @@ the file will be (`Plan`) so the reserve fits.
 | `crates/frontload` | The crate apps depend on: policy writers, `probe`, `check`, `verify`, `inplace`. |
 | `crates/media` | `craft-media`, forked from [storytold/craft-libs](https://github.com/storytold/craft-libs): the demuxers and muxers. Patched here for the policy; otherwise kept close to upstream. |
 | `crates/fastmkv` | MKV tag, title and rotation edits in place, and `measure`; `frontload::mkv::edit`. A new `Tags` element goes into front padding when there is some. Folded in from monomadic/fastmkv with its history (`git subtree pull --prefix=crates/fastmkv`). |
-| `crates/moover` | Validation of finished MP4/MOV output; `frontload::mp4::copy`. The lossless copier its README describes is not written yet. Folded in from monomadic/moover with its history (`git subtree pull --prefix=crates/moover`). |
+| `crates/moover` | Structural validation of finished MP4/MOV output; `frontload::mp4::validate`. Folded in from monomadic/moover with its history (`git subtree pull --prefix=crates/moover`). |
 | `crates/mp4tags` | tagform's `mdta` key writer; `frontload::mp4::tags`. |
 | `crates/media-testkit`, `crates/testkit` | Test support for `crates/media`, from the same place. |
 
