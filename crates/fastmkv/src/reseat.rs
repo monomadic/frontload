@@ -15,6 +15,10 @@
 //! index, at the front, of everything but the clusters, which the `Cues`
 //! already find.
 //!
+//! The `Cues` go in front of the clusters too, wherever they were, so a player finds the whole
+//! index in the first bytes. A file without `Cues` can be given some, built by the caller from
+//! its keyframes ([`Mkv::reseat_with_cues`]).
+//!
 //! The source is never written to. The result is a new file, and it is
 //! only left in place if it passes the same preflight as any file this
 //! crate would edit.
@@ -34,6 +38,8 @@ use crate::Mkv;
 const CUE_POINT: u32 = 0xBB;
 const CUE_TRACK_POSITIONS: u32 = 0xB7;
 const CUE_CLUSTER_POSITION: u32 = 0xF1;
+const CUE_TIME: u32 = 0xB3;
+const CUE_TRACK: u32 = 0xF7;
 const CUE_CODEC_STATE: u32 = 0xEA;
 const CUE_REFERENCE: u32 = 0xDB;
 const CLUSTER_TIMESTAMP: u32 = 0xE7;
@@ -82,7 +88,34 @@ enum Source {
     /// known once everything has a place.
     SeekHead,
     Cues(Element),
+    /// Cues for a file that had none, from the caller's cue points.
+    NewCues,
     Cluster(u64),
+}
+
+/// A point to seek to: a keyframe of `track` at `time`, in the cluster at `cluster`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CuePoint {
+    /// In the segment's timestamp ticks.
+    pub time: u64,
+    /// The track's number.
+    pub track: u64,
+    /// Where the cluster's header starts, as an offset in the file.
+    pub cluster: u64,
+}
+
+/// `Cues` for `points`, with each cluster position looked up in `moved`.
+fn new_cues(points: &[CuePoint], old_start: u64, moved: &Moved) -> Result<Vec<u8>> {
+    let mut body = Vec::with_capacity(points.len() * 24);
+    for p in points {
+        let Some(at) = p.cluster.checked_sub(old_start).and_then(|old| moved.get(old)) else {
+            return refuse(Kind::Position, "a cue point names something that is not a cluster");
+        };
+        let positions = [element_min(CUE_TRACK, &encode_uint(p.track)), element_min(CUE_CLUSTER_POSITION, &encode_uint(at))].concat();
+        let point = [element_min(CUE_TIME, &encode_uint(p.time)), element_min(CUE_TRACK_POSITIONS, &positions)].concat();
+        body.extend(element_min(CUE_POINT, &point));
+    }
+    Ok(element_min(ebml::CUES, &body))
 }
 
 struct Item {
@@ -270,10 +303,21 @@ impl Mkv {
     /// `dest` must not exist. The original is only read. If anything goes
     /// wrong, or the result does not pass the preflight, `dest` is removed.
     pub fn reseat(&self, dest: impl AsRef<Path>, padding: Padding) -> Result<()> {
+        self.reseat_with_cues(dest, padding, &[])
+    }
+
+    /// [`Mkv::reseat`], and when the file has no `Cues`, give the copy ones made of `points`.
+    /// `points` is ignored for a file that has `Cues`.
+    pub fn reseat_with_cues(
+        &self,
+        dest: impl AsRef<Path>,
+        padding: Padding,
+        points: &[CuePoint],
+    ) -> Result<()> {
         let dest = dest.as_ref();
         let mut out = OpenOptions::new().write(true).create_new(true).open(dest)?;
         let done = self
-            .reseat_into(&mut out, padding)
+            .reseat_into(&mut out, padding, points)
             .and_then(|_| out.sync_all().map_err(Error::WriteFailed))
             .and_then(|_| crate::open(dest).map(|_| ()));
         if done.is_err() {
@@ -283,7 +327,7 @@ impl Mkv {
         done
     }
 
-    fn reseat_into(&self, out: &mut File, pad: Padding) -> Result<()> {
+    fn reseat_into(&self, out: &mut File, pad: Padding, points: &[CuePoint]) -> Result<()> {
         let s = &self.survey;
         let mut src = File::open(&self.path)?;
         let old_start = s.segment.data_offset();
@@ -324,7 +368,21 @@ impl Mkv {
             _ => copied(e),
         };
         let others = || s.elements.iter().filter(|e| !placed_apart(e.id));
-        items.extend(others().filter(|e| e.offset < first_cluster).map(carried));
+        // The Cues come to the front, wherever they were.
+        items.extend(
+            others()
+                .filter(|e| e.offset < first_cluster || e.id == ebml::CUES)
+                .map(carried),
+        );
+        let has_cues = s.elements.iter().any(|e| e.id == ebml::CUES);
+        if !has_cues && !points.is_empty() {
+            items.push(Item {
+                id: ebml::CUES,
+                old: None,
+                len: 0,
+                source: Source::NewCues,
+            });
+        }
         for at in &self.tags {
             match (at.dirty, at.element, tags_body(&at.tags)) {
                 (false, Some(e), _) => items.push(copied(&e)),
@@ -339,7 +397,7 @@ impl Mkv {
 
         // Then everything from the first cluster on, in the order it was.
         let mut tail: Vec<Item> = others()
-            .filter(|e| e.offset >= first_cluster)
+            .filter(|e| e.offset >= first_cluster && e.id != ebml::CUES)
             .map(carried)
             .collect();
         tail.extend(s.cluster_offsets.iter().map(|&at| Item {
@@ -410,10 +468,11 @@ impl Mkv {
 
             let mut changed = false;
             for (i, data) in items.iter_mut().zip(&cue_data) {
-                let (Source::Cues(e), Some(data)) = (&i.source, data) else {
-                    continue;
-                };
-                let len = cues(data, e.data_offset(), &moved)?.len() as u64;
+                let len = match (&i.source, data) {
+                    (Source::Cues(e), Some(data)) => cues(data, e.data_offset(), &moved)?.len(),
+                    (Source::NewCues, _) => new_cues(points, old_start, &moved)?.len(),
+                    _ => continue,
+                } as u64;
                 changed |= len != i.len;
                 i.len = len;
             }
@@ -464,6 +523,7 @@ impl Mkv {
                         out.write_all(&cues(data, e.data_offset(), &moved)?)?
                     }
                     (Source::Cues(_), None) => {}
+                    (Source::NewCues, _) => out.write_all(&new_cues(points, old_start, &moved)?)?,
                     (Source::Cluster(from), _) => {
                         let head =
                             cluster_head(&mut src, *from, from + i.len, from - old_start, at)?;

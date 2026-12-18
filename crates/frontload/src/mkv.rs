@@ -11,6 +11,10 @@ use craft_media::matroska::MkvWriter;
 
 use crate::inplace;
 
+/// Lossless copy with the `Cues` and tags in front of the clusters and spare room after them.
+#[path = "mkv_copy.rs"]
+pub mod copy;
+
 /// Edit tags, title and display rotation in place, and measure length and frame rate from the
 /// blocks, without touching the clusters: [`fastmkv`].
 pub use fastmkv as edit;

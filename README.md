@@ -11,6 +11,7 @@ let report = check(path)?;         // every policy rule the file breaks
 let diff = frontload::verify::verify(source, copy)?;   // did the copy keep every packet and tag?
 frontload::mkv::write_plan(&edit_plan)?;              // a tag edit that survives a power cut
 frontload::mp4::copy::copy(src, dst, Default::default())?; // lossless copy, moov in front
+frontload::mkv::copy::copy(src, dst, Default::default())?; // lossless copy, Cues in front
 ```
 
 `frontload::inplace` makes small edits safe. On APFS it clones the file, edits the clone and
@@ -21,7 +22,12 @@ renames it over the original, so a failure leaves the file fully old or fully ne
 `frontload::mp4::copy` copies an MP4 or MOV file without remuxing: every box but the `moov` and
 padding is carried byte for byte, chunk offsets are corrected (and widened to `co64` past 4 GiB),
 and the `moov` goes in front with spare room after it. Fragmented files come out as normal ones.
-Each copy is checked with `verify` before it is kept. Every write recovers first, and `check`
+Each copy is checked with `verify` before it is kept.
+
+`frontload::mkv::copy` does the same for MKV and WebM: clusters are carried byte for byte, the
+`Cues` and tags move in front of them with spare room after, and a file without `Cues` gets them,
+one for the first video keyframe in each cluster. Files with an unknown Segment size or a
+Segment cut short are refused; those are repairs. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long

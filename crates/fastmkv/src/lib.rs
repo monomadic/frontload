@@ -31,7 +31,7 @@ pub use error::{Error, Kind, Refusal, Result};
 pub use info::Info;
 pub use model::{SimpleTag, Tag, TagValue, Tags, Targets};
 pub use plan::{Patch, Plan};
-pub use reseat::{Padding, Seating};
+pub use reseat::{CuePoint, Padding, Seating};
 pub use scan::{Element, SeekHead};
 pub use stream::{Audio, Chroma, Track, TrackKind, Video};
 pub use timing::{measure, Timing};

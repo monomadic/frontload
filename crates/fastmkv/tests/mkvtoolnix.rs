@@ -236,7 +236,7 @@ fn a_file_from_mkvmerge_is_reseated() {
         .iter()
         .find(|e| e.id == ebml::CUES)
         .unwrap();
-    assert!(cues.offset > first, "the Cues stay where mkvmerge put them");
+    assert!(cues.offset < first, "the Cues come in front of the clusters");
 
     assert_eq!(packets(&dst.0), packets(&f.0));
     assert_eq!(clusters(&dst.0), clusters(&f.0));
