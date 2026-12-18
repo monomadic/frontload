@@ -29,3 +29,12 @@
 ## P3 — Compaction
 
 - [ ] Add explicit media compaction to remove unreferenced samples and independently verify retained content.
+
+## P4 — [Switchblade and Abner migration](MIGRATION.md)
+
+- [ ] F1. Publish a shared revision and fixture manifest. Check fastmkv compatibility against both app baselines.
+- [ ] F2. Add bounded detailed inspection and indexes with timing provenance, cancellation and read-budget tests. Compare SSD and SMB results with Switchblade.
+- [ ] F3. Test combined metadata edits against Abner pipeline documents, targeted tags, rotation, chapters, reserve exhaustion and interrupted replacement. Close any gaps.
+- [ ] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
+- [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
+- [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.

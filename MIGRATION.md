@@ -1,0 +1,139 @@
+# Moving Switchblade and Abner to Frontload
+
+Frontload will own container inspection, indexes, metadata transactions, layout,
+muxing and preservation checks for MKV, WebM, MP4 and MOV. Start with Switchblade
+reads and Abner metadata writes. Keep FilmCraft decoding, encoding and VideoToolbox
+working throughout. Shared playback demuxing is a separate decision at the end.
+
+Track library work in [Frontload](TASKS.md) and integration work in
+[Switchblade](https://github.com/monomadic/switchblade/blob/master/TASKS.md)
+and [Abner](https://github.com/monomadic/abner/blob/main/TASKS.md).
+The IDs below identify stages across all three queues. This is a proposal.
+The existing fastmkv re-export, probe, edit, copy, repair and verification
+functions are starting points. Application parity remains to be measured.
+
+## Rollout
+
+### F1 — Baseline and dependency change
+
+Record both app revisions, their FilmCraft pins and each current fastmkv source.
+Choose a shared Frontload Git revision and commit each app's lockfile. Keep local
+path overrides out of releases. Start in Switchblade's sb-media, then Abner's
+media_io and pipeline modules and tests. Use `frontload::mkv::edit` for existing
+fastmkv calls. Keep the behaviour change separate from the dependency change.
+
+Build a repeatable corpus using the existing testkits and independent specimens.
+Include incomplete MKV, missing duration or frame rate, late indexes, VFR,
+nonzero starts, rotated phone MOV, fragmented MP4, files crossing 4 GiB,
+multiple audio tracks, subtitles, attachments, nested chapters, HDR and
+unknown boxes. Capture current app results before switching. Include unsupported
+formats to check fallback. Record expected corrections against an independent
+reader so existing bugs do not become requirements.
+
+### F2 — Bounded inspection
+
+Extend the current container and duration probe with explicit levels of work.
+
+| Level | Caller and data |
+| --- | --- |
+| Quick | Folder scan. Identify container and available basic timing under a read budget. |
+| Metadata | Tracks, codec, coded and display size, rotation, pixel format, bit depth, colour declarations, tags and chapters. |
+| Indexed | Packet locations, sync points, decode and presentation times, time base and start offset. |
+| Full | Explicit integrity scan with progress and cancellation. |
+
+Expose missing, declared, measured and inferred values distinctly. Keep raw time
+and the mapping to playback time. Bound reads and seeks, support cancellation,
+and test I/O counts and offsets. Never silently escalate a scan to full indexing.
+Opening media must leave it unchanged, including when recovery is pending.
+
+Switchblade goes first. Map results to Meta, preserving title precedence,
+rotation applied once, conditional block measurement and fallback for unknown
+pixel formats. Compare cold and warm scans of the same folders on SSD and SMB
+separately. Record read calls, bytes, peak memory, scan time, first thumbnail,
+first playable frame and first seek over repeated runs. Report median and tail
+latency, cache state, fallback counts and field differences. Investigate
+regressions before changing defaults.
+
+Then migrate Abner's probe and media_metadata readers. Preserve deadlines,
+raw colour declarations, processor checks and fallback readers. Compare
+timeline, playback and export positions for offset.mkv and VFR material.
+
+### F3 — Abner metadata transactions
+
+After F1 this can proceed independently of inspection. Exercise combined edits
+for title, rotation, global tags and chapters. Preserve targeted tags, chapter
+UIDs, editions and attachments. Close gaps in Frontload before removing Abner's
+manual reseating code. Test both sufficient and exhausted reserve, stale plans,
+interrupted writes and recovery on APFS and SMB using disposable copies.
+
+Abner owns the ABNER_PIPELINE and ABNER_SOURCE values, lineage and restore UI.
+Round-trip large documents through MKV and WebM, including a second generation.
+Keep post-publication stamp failure a warning. Treat MP4/MOV pipeline embedding
+as an optional follow-up requiring a tested key mapping and round trip.
+
+### F4 — Reversible Save
+
+Plan edits against the original media. Return the write method, space needed,
+reserve left and warnings before applying. Support writing a new copy and
+explicit replacement. Test each container and operation separately.
+
+| Operation | MP4 / MOV | Matroska |
+| --- | --- | --- |
+| Crop | Clean aperture and display geometry | PixelCrop and display geometry |
+| Trim | Edit lists and track/movie timing | Ordered chapters |
+| Rotation | Track matrix | Projection metadata |
+
+Preserve all original samples and keep audio aligned. Compose with existing edits
+where safe, otherwise refuse before writing. Expose original bounds and effective
+edits so Abner can reopen and expand a trim or crop. Verify first and last visible
+frames, chapter mapping and display geometry in independent players. Document
+player limitations and keep unsupported combinations disabled.
+
+Abner retains Save to a new sibling, confirmation for Save In Place, undo and
+on-disk state. Test repeated saves, cancellation, disk-full failure and recovery.
+A metadata trim leaves removed content recoverable.
+
+### F5 — Streaming exports
+
+Inventory gaps in the existing writers against Abner's packet requirements.
+Accept copied and newly encoded packets with exact timestamps, codec configuration,
+track metadata, chapters and progress. Abner owns interval selection, smart
+rendering, GOP repair, cancellation policy, checkpoints and publication.
+
+Reserve front space during the original write. Put SeekHead, Cues, metadata
+and Void before clusters, or moov and free before media data. Size for pipeline
+documents. Test reserve exhaustion and report any required rewrite. Benchmark
+large exports for bytes written, elapsed time and peak memory. Avoid a routine
+second full copy. Verify conversion separately and surface unsupported tracks,
+metadata losses or sidecars before opting into a conversion.
+
+Migrate one container and output mode at a time. Validate rewritten outputs after
+final edits and before publication. Retain rejected partials with path and error,
+duration warnings and resume behaviour. Check later pipeline stamps separately.
+Keep literal file copies byte-identical. Editing, layout normalization and repair
+remain distinct user actions. Measure Switchblade's first seek on Abner outputs.
+
+### F6 — Decide whether to share playback demuxing
+
+Compare a FilmCraft packet-source adapter with sharing craft-media readers
+underneath both libraries. Document fork differences, including Abner's frame
+timing and Main 10 needs. Prototype one reader first. Retain app scheduling,
+caches, seeking policy and Switchblade thumbnail workers. Keep existing readers
+for other formats. Proceed per app only after exact seeks, VFR stepping, A/V
+sync, cancellation, concurrent playback and cold and warm latency match baseline.
+If neither approach improves maintenance without regressions, keep the current
+FilmCraft playback path.
+
+## Release and rollback
+
+Ship each stage separately. Attach fixture results, revisions and benchmark
+conditions to each change. For lossless edits compare packet payloads and
+timing, allowing only documented presentation changes. Check preserved metadata
+independently of layout. For rendered ranges verify decoded boundaries and sync.
+Test failure before and during replacement, then reopen and verify recovery.
+
+Run old and new readers on the same inputs in tests. Compare writers on separate
+copies. Keep the previous implementation selectable in tests until parity passes.
+Roll back by reverting the relevant adapter and dependency pin. Resolve pending
+journals with the matching writer before downgrading. Never retry a failed
+mutation through another writer on the same file.
