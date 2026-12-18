@@ -6,6 +6,11 @@
 //! only when [`Options::salvage`] asks for it. A **report only** problem has no right answer,
 //! so a file with one is not repaired.
 //!
+//! MP4 and MOV repair is [`crate::mp4::copy`] with the `moov` mended on the way: durations of 0
+//! worked out from the samples, `hev1` retagged `hvc1` when the header holds the parameter sets,
+//! and, as a salvage for a file cut short after its `moov`, the sample tables cut to the samples
+//! that are there. The copy itself puts the `moov` in front and rebuilds a fragmented file.
+//!
 //! MKV repair is two passes. The first reads the file as far as it can be read and writes a
 //! well-formed one: real sizes for an unknown-size Segment and clusters, only the complete
 //! blocks of a cluster cut short or damaged, damaged stretches skipped to the next good
@@ -54,6 +59,18 @@ pub enum Kind {
     TrailingData { at: u64, len: u64 },
     /// An element other than a cluster has no size, so where it ends cannot be known.
     UnknownElementSize { id: u32, at: u64 },
+    /// MP4: fragments instead of one index, so seeking reads the file from the start.
+    Fragmented,
+    /// MP4: the `moov` comes after the media, so playback must download it all first.
+    IndexAtEnd,
+    /// MP4: HEVC tagged `hev1`, which Safari, QuickTime and HLS refuse, though the parameter
+    /// sets are in the header and `hvc1` would do.
+    Hev1Tag,
+    /// MP4: samples of different tracks claim the same bytes.
+    OverlappingSamples,
+    /// MP4: there is no `moov`, as after a camera crash. Rebuilding one needs a good file from
+    /// the same camera.
+    NoIndex,
     /// The file is too damaged to read: no `Tracks`, or no Segment.
     Unreadable(String),
 }
@@ -68,11 +85,17 @@ pub struct Problem {
 impl Problem {
     fn new(kind: Kind) -> Problem {
         let class = match &kind {
-            Kind::UnknownSegmentSize | Kind::UnknownClusterSizes { .. } | Kind::NoDuration | Kind::NoCues => Class::Safe,
+            Kind::UnknownSegmentSize
+            | Kind::UnknownClusterSizes { .. }
+            | Kind::NoDuration
+            | Kind::NoCues
+            | Kind::Fragmented
+            | Kind::IndexAtEnd
+            | Kind::Hev1Tag => Class::Safe,
             Kind::CutShort { .. } | Kind::Damaged { .. } | Kind::DamagedCluster { .. } | Kind::BadChecksum { .. } | Kind::TrailingData { .. } => {
                 Class::Salvage
             }
-            Kind::UnknownElementSize { .. } | Kind::Unreadable(_) => Class::ReportOnly,
+            Kind::UnknownElementSize { .. } | Kind::OverlappingSamples | Kind::NoIndex | Kind::Unreadable(_) => Class::ReportOnly,
         };
         Problem { kind, class }
     }
@@ -120,7 +143,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Repaired {
     /// Every problem the file had; all of them are fixed in the copy.
     pub fixed: Vec<Problem>,
-    /// Blocks kept, and blocks found but left out because they were incomplete.
+    /// Blocks (MKV) or samples (MP4) kept, and those left out because they were incomplete.
     pub blocks_kept: u64,
     pub blocks_lost: u64,
 }
@@ -134,7 +157,7 @@ fn is_matroska(path: &Path) -> Result<bool> {
 /// Everything wrong with the file at `path`. Nothing is written.
 pub fn diagnose(path: &Path) -> Result<Vec<Problem>> {
     if !is_matroska(path)? {
-        return Err(Error::Unsupported("repair handles Matroska files for now".into()));
+        return Ok(read_mp4(path)?.problems);
     }
     Ok(read_mkv(path)?.problems)
 }
@@ -144,7 +167,7 @@ pub fn diagnose(path: &Path) -> Result<Vec<Problem>> {
 /// policy layout.
 pub fn repair(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
     if !is_matroska(path)? {
-        return Err(Error::Unsupported("repair handles Matroska files for now".into()));
+        return repair_mp4(path, out, opts);
     }
     let read = read_mkv(path)?;
     let refused: Vec<Problem> =
@@ -534,4 +557,199 @@ fn write_mkv(path: &Path, tmp: &Path, r: &Scan) -> Result<()> {
     out.write_all(&ebml::encode_size(written, 8).ok_or_else(|| Error::Copy("the file is too large".into()))?)?;
     out.sync_all()?;
     Ok(())
+}
+
+// ---- MP4 and QuickTime ----------------------------------------------------------------------
+
+struct Mp4Scan {
+    problems: Vec<Problem>,
+    /// The box the file ends inside, `(offset, header length, size)`, when it is cut short.
+    cut: Option<(u64, usize, u64)>,
+    moov: Option<(u64, u64)>,
+    samples: u64,
+}
+
+/// A box header: type, header length and declared size (`None` for "to the end").
+fn box_header(b: &[u8]) -> Option<([u8; 4], usize, Option<u64>)> {
+    let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
+    let kind: [u8; 4] = b.get(4..8)?.try_into().ok()?;
+    match size {
+        0 => Some((kind, 8, None)),
+        1 => Some((kind, 16, Some(u64::from_be_bytes(b.get(8..16)?.try_into().ok()?)))),
+        n => Some((kind, 8, Some(u64::from(n)))),
+    }
+}
+
+fn read_mp4(path: &Path) -> Result<Mp4Scan> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut r = Mp4Scan { problems: Vec::new(), cut: None, moov: None, samples: 0 };
+    let mut at = 0u64;
+    let mut first_mdat = None;
+    let mut fragmented = false;
+    while at < len {
+        let h = read_upto(&mut f, at, 16)?;
+        let Some((kind, hl, size)) =
+            box_header(&h).filter(|(k, hl, s)| k.iter().all(|c| c.is_ascii_graphic() || *c == b' ') && s.is_none_or(|s| s >= *hl as u64))
+        else {
+            if at == 0 {
+                return Err(Error::Unsupported("this is neither Matroska nor MP4".into()));
+            }
+            r.problems.push(Problem::new(Kind::TrailingData { at, len: len - at }));
+            break;
+        };
+        let size = size.unwrap_or(len - at);
+        if at + size > len {
+            r.cut = Some((at, hl, size));
+            r.problems.push(Problem::new(Kind::CutShort { at, lost: at + size - len }));
+            if &kind == b"moov" {
+                r.problems.push(Problem::new(Kind::NoIndex));
+            }
+            if &kind == b"mdat" {
+                first_mdat.get_or_insert(at);
+            }
+            break;
+        }
+        match &kind {
+            b"moov" => r.moov = Some((at, size)),
+            b"mdat" => {
+                first_mdat.get_or_insert(at);
+            }
+            b"moof" => fragmented = true,
+            _ => {}
+        }
+        at += size;
+    }
+    if at == 0 {
+        return Err(Error::Unsupported("this is neither Matroska nor MP4".into()));
+    }
+    let Some((moov_at, moov_len)) = r.moov else {
+        if !r.problems.iter().any(|p| p.kind == Kind::NoIndex) {
+            r.problems.push(Problem::new(Kind::NoIndex));
+        }
+        return Ok(sorted(r));
+    };
+    if fragmented {
+        r.problems.push(Problem::new(Kind::Fragmented));
+    } else if first_mdat.is_some_and(|m| m < moov_at) {
+        r.problems.push(Problem::new(Kind::IndexAtEnd));
+    }
+    let m = craft_media::isobmff::open(&f).map_err(|e| Error::Unsupported(e.to_string()))?;
+    r.samples = m.tracks.iter().map(|t| t.samples.len() as u64).sum();
+    // Samples of different tracks that claim the same bytes.
+    let mut spans: Vec<(u64, u64)> =
+        m.tracks.iter().flat_map(|t| t.samples.iter().map(|s| (s.offset, s.offset + u64::from(s.size)))).filter(|(a, b)| b > a).collect();
+    spans.sort_unstable();
+    if spans.windows(2).any(|w| w[1].0 < w[0].1) {
+        r.problems.push(Problem::new(Kind::OverlappingSamples));
+    }
+    if !fragmented {
+        let raw = read_upto(&mut f, moov_at, moov_len)?;
+        let hl = box_header(&raw).map_or(8, |h| h.1);
+        let (hev1, durations) = crate::mp4::copy::moov_findings(&f, &raw[hl..]).map_err(|e| Error::Unsupported(e.to_string()))?;
+        if hev1 {
+            r.problems.push(Problem::new(Kind::Hev1Tag));
+        }
+        if durations {
+            r.problems.push(Problem::new(Kind::NoDuration));
+        }
+    }
+    Ok(sorted(r))
+}
+
+fn sorted(mut r: Mp4Scan) -> Mp4Scan {
+    r.problems.sort_by_key(|p| match p.class {
+        Class::ReportOnly => 0,
+        Class::Salvage => 1,
+        Class::Safe => 2,
+    });
+    r
+}
+
+fn repair_mp4(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
+    let scan = read_mp4(path)?;
+    let refused: Vec<Problem> =
+        scan.problems.iter().filter(|p| p.class == Class::ReportOnly || (p.class == Class::Salvage && !opts.salvage)).cloned().collect();
+    if !refused.is_empty() {
+        return Err(Error::NotRepaired(refused));
+    }
+    if out.exists() {
+        return Err(Error::Unsupported(format!("{} exists", out.display())));
+    }
+    let copy_err = |e: crate::mp4::copy::Error| Error::Copy(e.to_string());
+    let salvage_needed = scan.problems.iter().any(|p| p.class == Class::Salvage);
+    if !salvage_needed {
+        let f = File::open(path)?;
+        let e = |body: &[u8]| crate::mp4::copy::repair_moov(&f, body, None, true).map(|(b, _)| b);
+        crate::mp4::copy::copy_repaired(path, out, crate::mp4::copy::Options::default(), Some(&e)).map_err(copy_err)?;
+        return Ok(Repaired { fixed: scan.problems, blocks_kept: scan.samples, blocks_lost: 0 });
+    }
+    // A salvage: a file that holds only what is there, with the moov saying so and at the end so
+    // no offset moves, then the copy.
+    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = out.with_file_name(format!(".{name}.frontload-repair"));
+    let _ = std::fs::remove_file(&tmp);
+    let done = (|| -> Result<u64> {
+        let mut src = File::open(path)?;
+        let len = src.metadata()?.len();
+        let end = match scan.problems.iter().find_map(|p| match p.kind {
+            Kind::TrailingData { at, .. } => Some(at),
+            _ => None,
+        }) {
+            Some(at) => at,
+            None => len,
+        };
+        let (moov_at, moov_len) = scan.moov.ok_or_else(|| Error::Copy("no moov".into()))?;
+        let mut w = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
+        src.seek(SeekFrom::Start(0))?;
+        std::io::copy(&mut (&mut src).take(end), &mut w)?;
+        // The box the file ends in gets the size it really has.
+        if let Some((at, hl, _)) = scan.cut {
+            let real = end - at;
+            w.seek(SeekFrom::Start(at))?;
+            if hl == 16 {
+                w.seek(SeekFrom::Start(at + 8))?;
+                w.write_all(&real.to_be_bytes())?;
+            } else {
+                let Ok(v) = u32::try_from(real) else { return Err(Error::Copy("the cut box is too large for its header".into())) };
+                w.write_all(&v.to_be_bytes())?;
+            }
+        }
+        let raw = read_upto(&mut src, moov_at, moov_len)?;
+        let hl = box_header(&raw).map_or(8, |h| h.1);
+        let (body, mended) = crate::mp4::copy::repair_moov(&w, &raw[hl..], Some(end), true).map_err(copy_err)?;
+        // The old moov becomes a free box of the same size; the new one goes at the end.
+        w.seek(SeekFrom::Start(moov_at))?;
+        let mut free = Vec::new();
+        if hl == 16 {
+            free.extend(1u32.to_be_bytes());
+            free.extend(b"free");
+            free.extend(moov_len.to_be_bytes());
+        } else {
+            free.extend((moov_len as u32).to_be_bytes());
+            free.extend(b"free");
+        }
+        w.write_all(&free)?;
+        w.seek(SeekFrom::End(0))?;
+        let total = body.len() as u64 + 8;
+        match u32::try_from(total) {
+            Ok(t) => {
+                w.write_all(&t.to_be_bytes())?;
+                w.write_all(b"moov")?;
+            }
+            Err(_) => {
+                w.write_all(&1u32.to_be_bytes())?;
+                w.write_all(b"moov")?;
+                w.write_all(&(total + 8).to_be_bytes())?;
+            }
+        }
+        w.write_all(&body)?;
+        w.sync_all()?;
+        drop(w);
+        crate::mp4::copy::copy(&tmp, out, crate::mp4::copy::Options::default()).map_err(copy_err)?;
+        Ok(mended.samples_dropped)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    let dropped = done?;
+    Ok(Repaired { fixed: scan.problems, blocks_kept: scan.samples - dropped, blocks_lost: dropped })
 }

@@ -691,3 +691,194 @@ fn close_open_edits(edts: &mut [u8], media: u64, movie_ts: u32, media_ts: u32) -
     }
     Ok(total)
 }
+
+// ---- Repairs made on the moov ----------------------------------------------------------------
+
+/// A duration from `mvhd`, `tkhd` or `mdhd`.
+fn get_duration(b: &[u8]) -> Option<u64> {
+    let kind = b.get(4..8)?;
+    let hl = if u32::from_be_bytes(b.get(..4)?.try_into().ok()?) == 1 { 16 } else { 8 };
+    let version = *b.get(hl)?;
+    let at = match (kind, version) {
+        (b"tkhd", 1) => 28,
+        (b"tkhd", _) => 20,
+        (_, 1) => 24,
+        _ => 16,
+    } + hl;
+    if version == 1 {
+        Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
+    } else {
+        Some(u64::from(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?)))
+    }
+}
+
+/// An edit list cut so it shows no more than `shown`, in the movie timescale. Returns its new
+/// total.
+fn clip_edits(edts: &mut [u8], shown: u64) -> Option<u64> {
+    let hl = if u32::from_be_bytes(edts.get(..4)?.try_into().ok()?) == 1 { 16 } else { 8 };
+    let elst = hl;
+    if edts.get(elst + 4..elst + 8)? != b"elst" {
+        return None;
+    }
+    let version = *edts.get(elst + 8)?;
+    let n = u32::from_be_bytes(edts.get(elst + 12..elst + 16)?.try_into().ok()?) as usize;
+    let w = if version == 1 { 20 } else { 12 };
+    let mut total = 0u64;
+    for i in 0..n {
+        let at = elst + 16 + i * w;
+        let d = if version == 1 {
+            u64::from_be_bytes(edts.get(at..at + 8)?.try_into().ok()?)
+        } else {
+            u64::from(u32::from_be_bytes(edts.get(at..at + 4)?.try_into().ok()?))
+        };
+        let left = shown.saturating_sub(total);
+        let d2 = d.min(left);
+        if version == 1 {
+            edts.get_mut(at..at + 8)?.copy_from_slice(&d2.to_be_bytes());
+        } else {
+            edts.get_mut(at..at + 4)?.copy_from_slice(&(d2 as u32).to_be_bytes());
+        }
+        total += d2;
+    }
+    Some(total)
+}
+
+/// What [`repair_moov`] changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MoovRepairs {
+    pub(crate) samples_dropped: u64,
+    pub(crate) durations_set: usize,
+    pub(crate) hev1_retagged: usize,
+}
+
+/// Whether an `hev1` sample entry's `hvcC` holds the video, sequence and picture parameter sets,
+/// so the stream needs none of its own and the entry can say `hvc1`.
+fn hev1_self_contained(entry: &[u8]) -> bool {
+    // A visual sample entry's own fields take 78 bytes after its header.
+    let Some(mut rest) = entry.get(8 + 78..) else { return false };
+    while rest.len() >= 8 {
+        let size = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        if size < 8 || size > rest.len() {
+            return false;
+        }
+        if &rest[4..8] == b"hvcC" {
+            let c = &rest[8..size];
+            let Some(&count) = c.get(22) else { return false };
+            let mut at = 23usize;
+            let mut found = [false; 3];
+            for _ in 0..count {
+                let (Some(&t), Some(n)) = (c.get(at), c.get(at + 1..at + 3)) else { return false };
+                let n = u16::from_be_bytes([n[0], n[1]]);
+                at += 3;
+                for _ in 0..n {
+                    let Some(l) = c.get(at..at + 2) else { return false };
+                    at += 2 + usize::from(u16::from_be_bytes([l[0], l[1]]));
+                }
+                if let Some(i) = (t & 0x3F).checked_sub(32).filter(|i| *i < 3) {
+                    found[usize::from(i)] |= n > 0;
+                }
+            }
+            return found.iter().all(|f| *f);
+        }
+        rest = &rest[size..];
+    }
+    false
+}
+
+/// The `moov` body with the safe repairs made, and with every track's samples cut to those
+/// inside the first `present` bytes of the file when `present` is given (a salvage).
+pub(crate) fn repair_moov(f: &File, body: &[u8], present: Option<u64>, retag_hev1: bool) -> Result<(Vec<u8>, MoovRepairs)> {
+    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.to_string()))?;
+    let mut tree = parse_children(body)?;
+    let mut done = MoovRepairs::default();
+    let mut movie = 0u64;
+    let movie_ts = m.timescale.max(1);
+    for trak in tree.iter_mut().filter(|n| n.kind() == Some(*b"trak")) {
+        let Some(id) = track_id(trak) else { return malformed("a track without a tkhd") };
+        let Some(t) = m.tracks.iter().find(|t| t.id == id) else { return malformed(format!("track {id} is not in the file")) };
+        let keep =
+            present.map_or(t.samples.len(), |end| t.samples.iter().position(|s| s.offset + u64::from(s.size) > end).unwrap_or(t.samples.len()));
+        let mut media = None;
+        if keep < t.samples.len() {
+            done.samples_dropped += (t.samples.len() - keep) as u64;
+            let mut cut = t.clone();
+            cut.samples.truncate(keep);
+            // The last kept sample keeps its own duration.
+            media = Some(rebuild_stbl(trak, &cut)?);
+        }
+        let Node::Container { children, .. } = &mut *trak else { continue };
+        let samples_media: u64 = t.samples.iter().take(keep).map(|s| u64::from(s.duration)).sum();
+        let media = media.unwrap_or(samples_media);
+        let shown_media = (u128::from(media) * u128::from(movie_ts) / u128::from(t.timescale.max(1))) as u64;
+        let cut = keep < t.samples.len();
+        let shown = match find_raw(children, b"edts") {
+            Some(e) if cut => clip_edits(e, shown_media).unwrap_or(shown_media),
+            Some(e) => {
+                let mut copy = e.clone();
+                clip_edits(&mut copy, u64::MAX).filter(|d| *d > 0).unwrap_or(shown_media)
+            }
+            None => shown_media,
+        };
+        if let Some(b) = find_raw(children, b"tkhd")
+            && (cut || get_duration(b) == Some(0))
+            && media > 0
+        {
+            set_duration(b, shown)?;
+            done.durations_set += 1;
+        }
+        let tkhd_now = find_raw(children, b"tkhd").and_then(|b| get_duration(b)).unwrap_or(shown);
+        movie = movie.max(tkhd_now);
+        if let Some(Node::Container { children, .. }) = trak.child_mut(b"mdia") {
+            if let Some(b) = find_raw(children, b"mdhd")
+                && (cut || get_duration(b) == Some(0))
+                && media > 0
+            {
+                set_duration(b, media)?;
+                done.durations_set += 1;
+            }
+            if retag_hev1
+                && let Some(Node::Container { children, .. }) =
+                    children.iter_mut().find(|c| c.kind() == Some(*b"minf")).and_then(|m| m.child_mut(b"stbl"))
+                && let Some(stsd) = find_raw(children, b"stsd")
+            {
+                // stsd: header, version and flags, entry count, then the entries.
+                let mut at = 16usize;
+                while at + 8 <= stsd.len() {
+                    let size = u32::from_be_bytes(stsd[at..at + 4].try_into().unwrap_or_default()) as usize;
+                    if size < 8 || at + size > stsd.len() {
+                        break;
+                    }
+                    if &stsd[at + 4..at + 8] == b"hev1" && hev1_self_contained(&stsd[at..at + size]) {
+                        stsd[at + 4..at + 8].copy_from_slice(b"hvc1");
+                        done.hev1_retagged += 1;
+                    }
+                    at += size;
+                }
+            }
+        }
+    }
+    if let Some(b) = find_raw(&mut tree, b"mvhd")
+        && (done.samples_dropped > 0 || get_duration(b) == Some(0))
+        && movie > 0
+    {
+        set_duration(b, movie)?;
+        done.durations_set += 1;
+    }
+    let mut wide = false;
+    each_offset(&tree, &mut |o| wide |= o > u64::from(u32::MAX));
+    Ok((serialize(&tree, wide, &|o| o), done))
+}
+
+/// Whether the `moov` body has an `hev1` sample entry that could say `hvc1`, and whether any
+/// of `mvhd`, `tkhd` or `mdhd` has a duration of 0 while its track has samples.
+pub(crate) fn moov_findings(f: &File, body: &[u8]) -> Result<(bool, bool)> {
+    let (_, done) = repair_moov(f, body, None, true)?;
+    Ok((done.hev1_retagged > 0, done.durations_set > 0))
+}
+
+/// [`copy_edited`] for repairs: losses under the boxes a repair rewrites are allowed.
+pub(crate) fn copy_repaired(src: &Path, dst: &Path, opts: Options, edit: Option<MoovEdit<'_>>) -> Result<Report> {
+    const REWRITTEN: &[&str] =
+        &["/stsd", "/hev1", "/mvhd", "/tkhd", "/mdhd", "/elst", "/stts", "/ctts", "/stss", "/stsz", "/stz2", "/stsc", "/sbgp", "/sdtp"];
+    copy_edited(src, dst, opts, edit, &|p| REWRITTEN.iter().any(|r| p.ends_with(r) || p.contains(&format!("{r}/"))))
+}
