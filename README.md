@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.svg" alt="frontload: index first, room to spare" width="100%"></p>
+<p align="center"><img src="assets/banner-on-white.png" alt="frontload: index first, room to spare" width="100%"></p>
 
 # frontload
 
@@ -9,6 +9,10 @@ reserved at the front of every file it writes. See [POLICY.md](POLICY.md) for th
 use frontload::{check, probe};
 
 let info = probe(path)?;           // container, and duration (None when unknown or 0)
+// Matroska and WebM only. Bound the whole operation, including optional block reads.
+let limits = frontload::mkv::Limits { bytes: 64 << 20, ranges: 512, measure_missing: true };
+let scan = frontload::mkv::inspect(path, limits, || false)?;
+let seconds = scan.metadata.duration.or(scan.measured.duration);
 let report = check(path)?;         // every policy rule the file breaks
 let diff = frontload::verify::verify(source, copy)?;   // did the copy keep every packet and tag?
 frontload::mkv::write_plan(&edit_plan)?;              // a tag edit that survives a power cut

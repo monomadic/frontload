@@ -208,3 +208,76 @@ fn no_clusters_no_length() {
     let m = measure(&indexed(&[info_with(None), tracks()]));
     assert_eq!(m, fastmkv::Timing::default());
 }
+
+#[test]
+fn inspection_samples_only_missing_fields_and_accounts_for_every_range() {
+    use fastmkv::inspect::{inspect, Limits};
+    let limits = Limits {
+        bytes: 1 << 20,
+        ranges: 128,
+        measure_missing: false,
+    };
+    for duration in [Some(12.0), None] {
+        let cluster = el(ebml::CLUSTER, &cat(&second(0)));
+        let bytes = file(&indexed(&[
+            info_with(duration.map(|s| s * 1000.0)),
+            tracks(),
+            cluster.clone(),
+        ]));
+        let t = write("inspect-timing", &bytes);
+        let headers = inspect(&t.0, limits, || false).unwrap();
+        assert_eq!(headers.metadata.duration, duration);
+        assert_eq!(headers.measured, fastmkv::Timing::default());
+        let windows = if duration.is_some() { 1 } else { 2 };
+        let exact = Limits {
+            bytes: headers.usage.bytes + windows * cluster.len(),
+            ranges: headers.usage.ranges + windows,
+            measure_missing: true,
+        };
+        let result = inspect(&t.0, exact, || false).unwrap();
+        assert_eq!(result.measured.frame_rate, Some(25.0));
+        assert_eq!(result.measured.duration, duration.is_none().then_some(1.0));
+        assert_eq!(result.usage.ranges, exact.ranges);
+        assert_eq!(result.usage.bytes, exact.bytes);
+        assert_eq!(std::fs::read(&t.0).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn inspection_never_returns_partial_metadata_after_a_stop() {
+    use fastmkv::inspect::{inspect, Limits};
+    use std::io::ErrorKind;
+    let t = write(
+        "inspect-stop",
+        &file(&indexed(&[info_with(Some(3.0)), tracks(), cluster()])),
+    );
+    let limits = Limits {
+        bytes: 1 << 20,
+        ranges: 128,
+        measure_missing: false,
+    };
+    let usage = inspect(&t.0, limits, || false).unwrap().usage;
+    for short in [
+        Limits {
+            ranges: usage.ranges - 1,
+            ..limits
+        },
+        Limits {
+            bytes: usage.bytes - 1,
+            ..limits
+        },
+    ] {
+        assert!(
+            matches!(inspect(&t.0, short, || false), Err(fastmkv::Error::Io(e)) if e.kind() == ErrorKind::QuotaExceeded)
+        );
+    }
+    for stop in [1, 3, usage.ranges + 1] {
+        let mut calls = 0;
+        let result = inspect(&t.0, limits, || {
+            calls += 1;
+            calls == stop
+        });
+        assert!(matches!(result, Err(fastmkv::Error::Io(e)) if e.kind() == ErrorKind::Interrupted));
+        assert_eq!(calls, stop);
+    }
+}

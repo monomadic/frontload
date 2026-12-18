@@ -87,7 +87,28 @@ pub struct SeekHead {
     pub void_inside: u64,
 }
 
-pub(crate) fn read_at(f: &mut File, offset: u64, len: usize) -> Result<Vec<u8>> {
+/// Random access for the read-only metadata walk. Each range is requested
+/// before allocating its buffer so a budget can reject oversized elements.
+pub trait Source {
+    fn file_len(&self) -> std::io::Result<u64>;
+    fn range(&mut self, offset: u64, len: usize) -> Result<Vec<u8>>;
+}
+
+impl Source for File {
+    fn file_len(&self) -> std::io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn range(&mut self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        read_file(self, offset, len)
+    }
+}
+
+pub(crate) fn read_at(f: &mut impl Source, offset: u64, len: usize) -> Result<Vec<u8>> {
+    f.range(offset, len)
+}
+
+fn read_file(f: &mut File, offset: u64, len: usize) -> Result<Vec<u8>> {
     f.seek(SeekFrom::Start(offset))?;
     let mut buf = vec![0u8; len];
     let mut got = 0;
@@ -102,13 +123,13 @@ pub(crate) fn read_at(f: &mut File, offset: u64, len: usize) -> Result<Vec<u8>> 
 }
 
 /// A header is at most 4 + 8 bytes.
-fn header_at(f: &mut File, offset: u64, limit: u64) -> Result<Header> {
+fn header_at(f: &mut impl Source, offset: u64, limit: u64) -> Result<Header> {
     let want = (limit.saturating_sub(offset)).min(12) as usize;
     let buf = read_at(f, offset, want)?;
     header(&buf, offset)
 }
 
-pub(crate) fn read_data(f: &mut File, e: &Element) -> Result<Vec<u8>> {
+pub(crate) fn read_data(f: &mut impl Source, e: &Element) -> Result<Vec<u8>> {
     if e.size > MAX_MASTER {
         return refuse(
             Kind::TooLarge,
@@ -128,7 +149,7 @@ pub(crate) fn read_data(f: &mut File, e: &Element) -> Result<Vec<u8>> {
 /// RFC 9559 DocTypeReadVersion values this crate has been written against.
 const READ_VERSIONS: std::ops::RangeInclusive<u64> = 1..=4;
 
-pub fn doc_header(f: &mut File, file_len: u64) -> Result<DocHeader> {
+pub fn doc_header(f: &mut impl Source, file_len: u64) -> Result<DocHeader> {
     let head = read_at(f, 0, 12)?;
     if head.len() < 5 || head[..4] != ebml::EBML.to_be_bytes() {
         return refuse(Kind::NotMatroska, "not a Matroska file");
@@ -187,7 +208,7 @@ pub fn doc_header(f: &mut File, file_len: u64) -> Result<DocHeader> {
 
 /// The segment header. `Void` between the EBML header and the segment is
 /// stepped over.
-pub fn segment(f: &mut File, mut at: u64, file_len: u64) -> Result<Segment> {
+pub fn segment(f: &mut impl Source, mut at: u64, file_len: u64) -> Result<Segment> {
     loop {
         let h = header_at(f, at, file_len)?;
         match (h.id, h.size) {
@@ -205,7 +226,7 @@ pub fn segment(f: &mut File, mut at: u64, file_len: u64) -> Result<Segment> {
     }
 }
 
-fn element_at(f: &mut File, at: u64, limit: u64) -> Result<Element> {
+fn element_at(f: &mut impl Source, at: u64, limit: u64) -> Result<Element> {
     let h = header_at(f, at, limit)?;
     let Some(size) = h.size else {
         return refuse(
@@ -229,7 +250,7 @@ fn element_at(f: &mut File, at: u64, limit: u64) -> Result<Element> {
     Ok(e)
 }
 
-pub fn seek_head(f: &mut File, e: Element) -> Result<SeekHead> {
+pub fn seek_head(f: &mut impl Source, e: Element) -> Result<SeekHead> {
     let data = read_data(f, &e)?;
     let kids = children(&data, e.data_offset())?;
     let (crc, kids) = split_crc(&kids, &data);
@@ -297,8 +318,8 @@ pub struct Located {
     pub first_cluster: Option<u64>,
 }
 
-pub fn locate(f: &mut File) -> Result<Located> {
-    let file_len = f.metadata()?.len();
+pub fn locate(f: &mut impl Source) -> Result<Located> {
+    let file_len = f.file_len()?;
     let doc = doc_header(f, file_len)?;
     let segment = segment(f, doc.end, file_len)?;
     // An unknown-size or truncated segment is read as far as the file goes.
