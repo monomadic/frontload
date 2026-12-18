@@ -531,7 +531,7 @@ mod tests {
 
     fn sample_movie(p: &Path) {
         use crate::mp4::*;
-        use craft_media::isobmff::AvcConfig;
+        use frontload_containers::isobmff::AvcConfig;
         let mut w = Writer::new(File::create(p).unwrap(), WriterOptions::new(Brand::Mp4), Plan::new(1, 1)).unwrap();
         let entry = SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48);
         let v = w.add_track(TrackConfig::new(entry, 25)).unwrap();

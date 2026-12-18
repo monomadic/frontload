@@ -3,7 +3,7 @@
 use super::common;
 
 use common::*;
-use craft_media::isobmff::{CodecConfig, Mp4File, TrackKind, open};
+use frontload_containers::isobmff::{CodecConfig, Mp4File, TrackKind, open};
 use serde_json::Value;
 
 fn pcm_name_matches(ff: &str, c: &CodecConfig) -> bool {
@@ -71,8 +71,8 @@ fn check_stream(file: &Mp4File, idx: usize, st: &Value) -> Result<(), String> {
                 && cp == "bt709"
             {
                 match &v.color {
-                    Some(craft_media::isobmff::ColorInfo::Nclx { primaries: 1, .. })
-                    | Some(craft_media::isobmff::ColorInfo::Nclc { primaries: 1, .. }) => {}
+                    Some(frontload_containers::isobmff::ColorInfo::Nclx { primaries: 1, .. })
+                    | Some(frontload_containers::isobmff::ColorInfo::Nclc { primaries: 1, .. }) => {}
                     other => return Err(format!("colr {other:?}")),
                 }
             }
@@ -246,7 +246,7 @@ fn specific_properties() {
     assert!(v.references.iter().any(|(k, ids)| k.to_string() == "tmcd" && ids == &vec![t.id]));
 }
 
-/// Pre-generate every fixture (`cargo test -p craft-media --all-features -- --ignored generate_fixtures`).
+/// Pre-generate every fixture (`cargo test -p frontload-containers --all-features -- --ignored generate_fixtures`).
 #[test]
 #[ignore]
 fn generate_fixtures() {

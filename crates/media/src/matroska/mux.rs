@@ -185,7 +185,7 @@ impl Default for MuxOptions {
             lacing: LacingMode::None,
             max_lace_frames: 8,
             title: None,
-            writing_app: "craft-media".into(),
+            writing_app: "frontload-containers".into(),
             reserve_bytes: 0,
         }
     }
@@ -357,7 +357,7 @@ impl<W: Write + Seek> MkvWriter<W> {
         let info_pos = base + out.len() as u64;
         let mut info = Vec::new();
         el_uint(&mut info, TIMESTAMP_SCALE, opts.timestamp_scale);
-        el_str(&mut info, MUXING_APP, "craft-media");
+        el_str(&mut info, MUXING_APP, "frontload-containers");
         el_str(&mut info, WRITING_APP, &opts.writing_app);
         if let Some(t) = &opts.title {
             el_str(&mut info, TITLE, t);

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep the upstream subtree path and testkit name, but use Frontload's package,
+# Rust imports and writer identity in the fork.
+set -eu
+git ls-files -z -- 'crates/media/*.rs' crates/media/Cargo.toml crates/media/README.md |
+  xargs -0 perl -pi -e 's/\bcraft-media\b(?!-)/frontload-containers/g; s/\bcraft_media\b/frontload_containers/g'

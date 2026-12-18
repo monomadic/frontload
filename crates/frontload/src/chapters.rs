@@ -18,7 +18,7 @@ use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 
-pub use craft_media::matroska::{Chapter, ChapterDisplay, Edition};
+pub use frontload_containers::matroska::{Chapter, ChapterDisplay, Edition};
 
 use crate::mp4::boxes::{Bx, child, put, track_id};
 use crate::mp4::edit::{MATRIX, Mp4Edit, mvhd, place, trak_enabled, trak_handler, u32b};
@@ -111,7 +111,7 @@ pub fn read(path: &Path) -> Result<Chapters> {
         return Ok(Chapters { editions: f.chapters, found_in });
     }
     let file = File::open(path)?;
-    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
+    let m = frontload_containers::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
     let marks = m.read_chapters(&file).map_err(|e| Error::Malformed(e.into()))?;
     let mut found_in = Vec::new();
     let has_track = m.tracks.iter().any(|t| t.references.iter().any(|(k, _)| k == b"chap"));

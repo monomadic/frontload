@@ -4,7 +4,7 @@
 
 use std::process::Command;
 
-use craft_media::vmd::open;
+use frontload_containers::vmd::open;
 use craft_media_testkit::vmd::{Audio, Frame, Spec, build};
 
 /// `key=value` lines of ffprobe's stream description.

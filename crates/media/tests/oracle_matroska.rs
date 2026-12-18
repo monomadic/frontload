@@ -5,7 +5,7 @@ use super::common;
 #[path = "common/matroska.rs"]
 mod mkv;
 
-use craft_media::matroska::*;
+use frontload_containers::matroska::*;
 use mkv::*;
 use serde_json::Value;
 use std::path::Path;
@@ -230,7 +230,7 @@ fn damaged_resync() {
     }
 }
 
-/// Pre-generate every fixture (`cargo test -p craft-media --all-features -- --ignored generate_fixtures`).
+/// Pre-generate every fixture (`cargo test -p frontload-containers --all-features -- --ignored generate_fixtures`).
 #[test]
 #[ignore]
 fn generate_fixtures() {

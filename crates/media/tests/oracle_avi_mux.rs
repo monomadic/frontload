@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use craft_media::avi::{AudioSpec, AviWriter, MuxOptions, StreamSpec, VideoSpec};
+use frontload_containers::avi::{AudioSpec, AviWriter, MuxOptions, StreamSpec, VideoSpec};
 
 const FRAMES: usize = 50;
 /// 25 frames a second of 48 kHz stereo 16-bit PCM: bytes of audio a frame.

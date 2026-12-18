@@ -115,7 +115,7 @@ remain distinct user actions. Measure Switchblade's first seek on Abner outputs.
 
 ### F6 — Decide whether to share playback demuxing
 
-Compare a FilmCraft packet-source adapter with sharing craft-media readers
+Compare a FilmCraft packet-source adapter with sharing frontload-containers readers
 underneath both libraries. Document fork differences, including Abner's frame
 timing and Main 10 needs. Prototype one reader first. Retain app scheduling,
 caches, seeking policy and Switchblade thumbnail workers. Keep existing readers

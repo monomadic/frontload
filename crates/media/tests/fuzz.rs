@@ -1,6 +1,6 @@
 //! Deterministic mutation fuzzing: the demuxer must never panic on corrupted input.
 
-use craft_media::isobmff::*;
+use frontload_containers::isobmff::*;
 use std::io::Cursor;
 
 struct Rng(u64);

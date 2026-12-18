@@ -135,7 +135,7 @@ These counts do not predict physical network requests or elapsed time.
 | Path | What |
 |---|---|
 | `crates/frontload` | The crate apps depend on: every module in the table above. |
-| `crates/media` | `craft-media`, forked from [storytold/craft-libs](https://github.com/storytold/craft-libs): the demuxers and muxers. Patched here for the policy; otherwise kept close to upstream. |
+| `crates/media` | `frontload-containers`, forked from the `craft-media` crate in [storytold/craft-libs](https://github.com/storytold/craft-libs): the demuxers and muxers. Patched here for the policy; otherwise kept close to upstream. |
 | `crates/fastmkv` | MKV tag, title and rotation edits in place, and `measure`; `frontload::mkv::edit`. A new `Tags` element goes into front padding when there is some. Folded in from monomadic/fastmkv with its history (`git subtree pull --prefix=crates/fastmkv`). |
 | `crates/moover` | Structural validation of finished MP4/MOV output; `frontload::mp4::validate`. Folded in from monomadic/moover with its history (`git subtree pull --prefix=crates/moover`). |
 | `crates/mp4tags` | tagform's `mdta` key writer; `frontload::mp4::tags`. |

@@ -1,8 +1,8 @@
 //! A fragmented file cut short (a recording that stopped, a download that did not finish) opens with
 //! the samples it holds; damage before its end still shows.
 
-use craft_media::isobmff::boxes::BoxIter;
-use craft_media::isobmff::*;
+use frontload_containers::isobmff::boxes::BoxIter;
+use frontload_containers::isobmff::*;
 
 /// Video and audio in four fragments, audio missing from the last, and a top-level `uuid` box (a
 /// header longer than 8 bytes) between the second and the third fragment.

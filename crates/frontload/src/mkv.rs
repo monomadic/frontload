@@ -2,12 +2,12 @@
 
 use std::io::{Seek, Write};
 
-pub use craft_media::matroska::{
+pub use frontload_containers::matroska::{
     BlockAdditionMapping, Codec, Demuxer, Error, LacingMode, MkvFile, MuxOptions, OpenOptions, Packet, Result, Track, TrackKind, TrackSpec, open,
     open_with,
 };
 
-use craft_media::matroska::MkvWriter;
+use frontload_containers::matroska::MkvWriter;
 
 use crate::inplace;
 
@@ -67,7 +67,7 @@ impl<W: Write + Seek> Writer<W> {
         let cued = if videos > 0 { videos } else { tracks.len() as u64 };
         let need = reserve_for(plan.expected_duration_ns, opts.cluster_duration_ns, cued, plan.tag_room);
         opts.reserve_bytes = opts.reserve_bytes.max(need);
-        if opts.writing_app == "craft-media" {
+        if opts.writing_app == "frontload-containers" {
             opts.writing_app = "frontload".into();
         }
         Ok(Self { inner: MkvWriter::new(w, tracks, opts)? })

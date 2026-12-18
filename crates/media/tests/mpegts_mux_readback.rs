@@ -5,8 +5,8 @@
 
 use super::mpegts_mux;
 
-use craft_media::mpegts::mux::{Av1Config, Codec, Config, Error, Frame, MAX_PCR_INTERVAL, Muxer, OpusMapping, Stream};
-use craft_media::mpegts::{self, Codec as Demuxed, StreamId};
+use frontload_containers::mpegts::mux::{Av1Config, Codec, Config, Error, Frame, MAX_PCR_INTERVAL, Muxer, OpusMapping, Stream};
+use frontload_containers::mpegts::{self, Codec as Demuxed, StreamId};
 use mpegts_mux::*;
 
 const DELAY: i64 = 63_000;
@@ -110,7 +110,7 @@ fn every_codec_in_one_program() {
     assert_eq!(mpegts::frame_info(&Demuxed::AacAdts, &aac).map(|i| (i.sample_rate, i.channels)), Some((48_000, 2)));
     // a stereo Opus stream (channel_config_code 2): one coupled stream, no start trim
     let opus = file.streams[2].codec_params();
-    assert_eq!((opus.codec, opus.sample_rate, opus.channels), (craft_media::CodecId::Opus, Some(48_000), Some(2)));
+    assert_eq!((opus.codec, opus.sample_rate, opus.channels), (frontload_containers::CodecId::Opus, Some(48_000), Some(2)));
     assert_eq!(opus.extradata, [b"OpusHead".as_slice(), &[1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0]].concat());
 }
 
@@ -215,7 +215,7 @@ fn av1_reads_back_as_its_obus() {
     assert_eq!(file.streams[1].codec, Demuxed::Opus);
     // the descriptor's fields come back as the av1C record they were taken from
     let params = file.streams[0].codec_params();
-    assert_eq!(params.codec, craft_media::CodecId::Av1);
+    assert_eq!(params.codec, frontload_containers::CodecId::Av1);
     assert_eq!(Av1Config::from_av1c(&params.extradata).unwrap(), config);
     let units = &file.streams[0].units;
     assert_eq!(units.len(), tus.len());
@@ -272,8 +272,8 @@ fn opus_with_an_explicit_mapping_and_trims() {
         // three streams of 20 ms: two self-delimited packets, then the last one
         let au = [0xFC, 1, 0x55, 0xFC, 1, 0x66, 0xFC, 0x77];
         let trim = match k {
-            0 => craft_media::mpegts::mux::OpusTrim { start: 312, end: 0 },
-            19 => craft_media::mpegts::mux::OpusTrim { start: 0, end: 100 },
+            0 => frontload_containers::mpegts::mux::OpusTrim { start: 312, end: 0 },
+            19 => frontload_containers::mpegts::mux::OpusTrim { start: 0, end: 100 },
             _ => Default::default(),
         };
         let t = 90_000 + k * 1800;

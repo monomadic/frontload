@@ -91,7 +91,7 @@ impl DolbyVisionSummary {
     /// True only for a base layer known to display without the Dolby Vision metadata: HDR10, SDR,
     /// HLG or Ultra HD Blu-ray HDR. False for none (profile 5's compatibility ID 0, or no base
     /// layer) and for a reserved or unlisted ID, whose meaning Dolby hasn't published, so there
-    /// false means unknown rather than incompatible. craft-media only reports this; refusing a
+    /// false means unknown rather than incompatible. frontload-containers only reports this; refusing a
     /// stream is the application's decision.
     pub fn base_layer_compatible(&self) -> bool {
         matches!(self.base_layer(), BaseLayer::Hdr10 | BaseLayer::Sdr | BaseLayer::Hlg | BaseLayer::UltraHdBlurayHdr)

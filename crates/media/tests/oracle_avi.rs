@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use craft_media::avi::{IndexSource, OpenOptions, StreamKind, open, open_with};
+use frontload_containers::avi::{IndexSource, OpenOptions, StreamKind, open, open_with};
 
 fn fixture(name: &str, args: &[&str]) -> Option<PathBuf> {
     let ffmpeg = craft_media_testkit::ffmpeg_or_skip("avi oracle")?;
@@ -98,12 +98,12 @@ fn ffmpeg_files_match_ffprobe_on_every_index_path() {
     }
 }
 
-fn sizes(f: &craft_media::avi::AviFile, s: usize) -> Vec<(u64, u32)> {
+fn sizes(f: &frontload_containers::avi::AviFile, s: usize) -> Vec<(u64, u32)> {
     f.streams[s].chunks.iter().map(|c| (c.offset, c.size)).collect()
 }
 
 /// A file past 1 GB, as long recordings are: ffmpeg writes `RIFF AVIX` extensions and the
-/// OpenDML index. Needs ffmpeg and 1.2 GB of disk: `cargo test -p craft-media --features avi
+/// OpenDML index. Needs ffmpeg and 1.2 GB of disk: `cargo test -p frontload-containers --features avi
 /// --test oracle_avi -- --ignored`.
 #[test]
 #[ignore]

@@ -3,7 +3,7 @@
 
 use super::common;
 
-use craft_media::ogg::{self, Codec, OggFile, OpusTiming, VorbisTiming};
+use frontload_containers::ogg::{self, Codec, OggFile, OpusTiming, VorbisTiming};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -236,7 +236,7 @@ fn chained_opus() {
     assert_stream_matches("chained_opus.opus", &file, &bytes, &both, &json, 0);
 }
 
-/// Pre-generate every fixture (`cargo test -p craft-media --all-features -- --ignored generate_fixtures`).
+/// Pre-generate every fixture (`cargo test -p frontload-containers --all-features -- --ignored generate_fixtures`).
 #[test]
 #[ignore]
 fn generate_fixtures() {

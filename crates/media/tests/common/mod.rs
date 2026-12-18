@@ -1,4 +1,4 @@
-//! craft-media's oracle-test helpers: the generic ones from `craft-media-testkit`, and the MP4
+//! frontload-containers's oracle-test helpers: the generic ones from `craft-media-testkit`, and the MP4
 //! fixtures and ffprobe queries the container tests share.
 #![allow(dead_code)]
 
