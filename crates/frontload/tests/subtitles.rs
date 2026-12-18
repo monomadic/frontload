@@ -1,0 +1,221 @@
+//! Subtitles: sidecar files round trip, conversions come back unchanged, and text tracks in
+//! MKV and MP4 read as cues.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use frontload::mkv::{self, MuxOptions, TrackKind, TrackSpec};
+use frontload::subtitles::{self, Cue, Format, Subtitles};
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frontload-subtitles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
+const SRT: &str =
+    "1\n00:00:00,500 --> 00:00:02,000\nHello <i>there</i>\n\n2\n00:00:02,500 --> 00:01:04,250\nTwo lines\n& a second, with <b>bold</b>\n\n";
+
+const ASS: &str = "[Script Info]
+ScriptType: v4.00+
+PlayResX: 384
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+Style: Sign,Arial,30,&H0000FFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,Bob,0,0,0,,Hello {\\i1}there{\\i0}, friend
+Dialogue: 1,0:00:02.50,0:00:04.00,Sign,,0,0,0,,{\\pos(100,50)\\c&H00FF00&}A sign\\Nsecond line
+Comment: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,a note
+";
+
+const VTT: &str = "WEBVTT - a title
+
+STYLE
+::cue { color: yellow }
+
+NOTE a comment, not a cue
+
+intro
+00:00.500 --> 00:02.000 align:start line:10%
+Hello <i>there</i> &amp; <v Bob>you</v>
+
+00:01:02.500 --> 00:01:04.000
+Two
+";
+
+#[test]
+fn sidecar_files_round_trip() {
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    assert_eq!(srt.cues.len(), 2);
+    assert_eq!(srt.cues[1].end_ns, 64_250_000_000);
+    assert_eq!(srt.render().unwrap(), SRT);
+
+    let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
+    assert_eq!(ass.cues.len(), 3);
+    assert_eq!(ass.cues[1].ass.as_ref().unwrap().get("Style"), Some("Sign"));
+    assert_eq!(ass.cues[2].ass.as_ref().unwrap().kind, "Comment");
+    assert_eq!(ass.render().unwrap(), ASS);
+
+    let vtt = subtitles::parse(VTT, Format::WebVtt).unwrap();
+    assert_eq!(vtt.cues.len(), 2);
+    assert_eq!(vtt.cues[0].id.as_deref(), Some("intro"));
+    assert_eq!(vtt.cues[0].settings.as_deref(), Some("align:start line:10%"));
+    assert!(vtt.header.as_deref().unwrap().contains("::cue"));
+    let again = subtitles::parse(&vtt.render().unwrap(), Format::WebVtt).unwrap();
+    assert_eq!(again, vtt);
+
+    // A byte order mark and Windows line ends are read too.
+    let windows = format!("\u{feff}{}", SRT.replace('\n', "\r\n"));
+    assert_eq!(subtitles::parse(&windows, Format::SubRip).unwrap(), srt);
+}
+
+#[test]
+fn a_conversion_and_back_restores_the_original() {
+    let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
+    let srt = ass.convert(Format::SubRip);
+    let texts: Vec<&str> = srt.cues.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["Hello <i>there</i>, friend", "A sign\nsecond line", "a note"]);
+    assert_eq!(srt.convert(Format::Ass { ssa: false }).render().unwrap(), ASS);
+
+    // An edited cue takes the edit, in the target's markup, and keeps its ASS fields.
+    let mut edited = srt.clone();
+    edited.cues[0].text = "Changed <i>here</i>".into();
+    let back = edited.convert(Format::Ass { ssa: false });
+    assert_eq!(back.cues[0].text, "Changed {\\i1}here{\\i0}");
+    assert_eq!(back.cues[0].ass.as_ref().unwrap().get("Name"), Some("Bob"));
+    assert_eq!(back.cues[1], subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap().cues[1]);
+
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    let vtt = srt.convert(Format::WebVtt);
+    assert_eq!(vtt.cues[1].text, "Two lines\n&amp; a second, with <b>bold</b>");
+    assert_eq!(vtt.convert(Format::SubRip).render().unwrap(), SRT);
+
+    let from_vtt = subtitles::parse(VTT, Format::WebVtt).unwrap().convert(Format::SubRip);
+    assert_eq!(from_vtt.cues[0].text, "Hello <i>there</i> & you");
+
+    // Cues made from nothing get a default script header.
+    let fresh = Subtitles { format: Format::SubRip, header: None, cues: vec![Cue::new(0, 1_000_000_000, "<b>Hi</b>")], original_header: None };
+    let made = fresh.convert(Format::Ass { ssa: false }).render().unwrap();
+    assert!(made.contains("[V4+ Styles]") && made.ends_with("Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\b1}Hi{\\b0}\n"), "{made}");
+}
+
+#[test]
+fn bad_input_is_refused() {
+    assert!(subtitles::parse("1\nno timing\ntext\n", Format::SubRip).is_err());
+    assert!(subtitles::parse("not a header\n\n00:01.000 --> 00:02.000\nx\n", Format::WebVtt).is_err());
+    assert!(subtitles::parse("[Script Info]\n", Format::Ass { ssa: false }).is_err());
+}
+
+/// An MKV with a video track, a SubRip track and an ASS track.
+fn mkv_with_subtitles(path: &Path) {
+    let mut v = TrackSpec::new(TrackKind::Video, "V_UNCOMPRESSED");
+    v.default_duration_ns = Some(40_000_000);
+    v.video_size = Some((16, 16));
+    let mut s = TrackSpec::new(TrackKind::Subtitle, "S_TEXT/UTF8");
+    s.language = Some("eng".into());
+    s.name = Some("English".into());
+    let mut a = TrackSpec::new(TrackKind::Subtitle, "S_TEXT/ASS");
+    a.codec_private = ASS.split("Dialogue:").next().unwrap().trim_end().as_bytes().to_vec();
+    let mut w = mkv::Writer::new(std::fs::File::create(path).unwrap(), vec![v, s, a], MuxOptions::default(), mkv::Plan::new(4_000_000_000)).unwrap();
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
+    for i in 0..100u64 {
+        let t = i * 40_000_000;
+        w.write_frame(0, t as i64, i % 25 == 0, &[i as u8; 64], None).unwrap();
+        for c in srt.cues.iter().filter(|c| c.start_ns > t && c.start_ns <= t + 40_000_000) {
+            w.write_frame(1, c.start_ns as i64, true, c.text.as_bytes(), Some(c.end_ns - c.start_ns)).unwrap();
+        }
+        let shown = ass.cues.iter().filter(|c| c.ass.as_ref().unwrap().kind == "Dialogue").enumerate();
+        for (n, c) in shown.filter(|(_, c)| c.start_ns > t && c.start_ns <= t + 40_000_000) {
+            let f = c.ass.as_ref().unwrap();
+            let line = format!(
+                "{n},{},{},{},{},{},{},{},{}",
+                f.get("Layer").unwrap(),
+                f.get("Style").unwrap(),
+                f.get("Name").unwrap(),
+                f.get("MarginL").unwrap(),
+                f.get("MarginR").unwrap(),
+                f.get("MarginV").unwrap(),
+                f.get("Effect").unwrap(),
+                c.text
+            );
+            w.write_frame(2, c.start_ns as i64, true, line.as_bytes(), Some(c.end_ns - c.start_ns)).unwrap();
+        }
+    }
+    w.finish().unwrap();
+}
+
+#[test]
+fn text_tracks_in_mkv_read_as_cues() {
+    let p = temp("subs.mkv");
+    mkv_with_subtitles(&p);
+    let tracks = subtitles::tracks(&p).unwrap();
+    assert_eq!(tracks.iter().map(|t| (t.index, &t.format)).collect::<Vec<_>>(), [(1, &Format::SubRip), (2, &Format::Ass { ssa: false })]);
+    assert_eq!((tracks[0].language.as_deref(), tracks[0].name.as_deref()), (Some("eng"), Some("English")));
+
+    let srt = subtitles::read(&p, 1).unwrap();
+    assert_eq!(srt.render().unwrap(), SRT);
+    let ass = subtitles::read(&p, 2).unwrap();
+    // The Comment event was never muxed: Matroska holds only what is shown.
+    let shown: String = ASS.lines().filter(|l| !l.starts_with("Comment:")).map(|l| format!("{l}\n")).collect();
+    assert_eq!(ass.render().unwrap(), shown);
+    assert!(matches!(subtitles::read(&p, 0), Err(subtitles::Error::Unsupported(_))));
+}
+
+fn ffmpeg(args: &[&str]) -> bool {
+    Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-y"]).args(args).status().is_ok_and(|s| s.success())
+}
+
+#[test]
+fn tracks_ffmpeg_wrote_read_as_cues() {
+    let srt = temp("in.srt");
+    std::fs::write(&srt, SRT).unwrap();
+    let vtt = temp("in.vtt");
+    std::fs::write(&vtt, VTT).unwrap();
+    let ass = temp("in.ass");
+    std::fs::write(&ass, ASS).unwrap();
+    let (mkv, mp4, wv) = (temp("ff.mkv"), temp("ff.mp4"), temp("ffvtt.mkv"));
+    let s = |p: &PathBuf| p.to_str().unwrap().to_string();
+    let lavfi = ["-f", "lavfi", "-i", "color=c=black:s=16x16:d=70:r=5"];
+    let made = ffmpeg(
+        &[&lavfi[..], &["-i", &s(&srt), "-i", &s(&ass), "-map", "0", "-map", "1", "-map", "2", "-c:v", "rawvideo", "-c:s", "copy", &s(&mkv)]]
+            .concat(),
+    ) && ffmpeg(&[&lavfi[..], &["-i", &s(&srt), "-map", "0", "-map", "1", "-c:v", "mpeg4", "-c:s", "mov_text", &s(&mp4)]].concat())
+        && ffmpeg(&[&lavfi[..], &["-i", &s(&vtt), "-map", "0", "-map", "1", "-c:v", "rawvideo", "-c:s", "copy", &s(&wv)]].concat());
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("ffmpeg is not installed: skipped");
+        return;
+    }
+    assert!(made, "ffmpeg could not make the test files");
+    let want = subtitles::parse(SRT, Format::SubRip).unwrap();
+    let plain = |s: &Subtitles| s.cues.iter().map(|c| (c.start_ns, c.end_ns, c.text.clone())).collect::<Vec<_>>();
+    assert_eq!(plain(&subtitles::read(&mkv, 1).unwrap()), plain(&want));
+    let ass_track = subtitles::read(&mkv, 2).unwrap();
+    assert_eq!(
+        ass_track.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+        ["Hello {\\i1}there{\\i0}, friend", "{\\pos(100,50)\\c&H00FF00&}A sign\\Nsecond line"]
+    );
+    assert!(ass_track.header.unwrap().contains("Style: Sign"));
+
+    let mp4_tracks = subtitles::tracks(&mp4).unwrap();
+    assert_eq!(mp4_tracks[0].format, Format::TimedText);
+    // mov_text keeps no markup.
+    let timed = subtitles::read(&mp4, mp4_tracks[0].index).unwrap();
+    let stripped: Vec<_> = want
+        .cues
+        .iter()
+        .map(|c| (c.start_ns, c.end_ns, c.text.replace("<i>", "").replace("</i>", "").replace("<b>", "").replace("</b>", "")))
+        .collect();
+    assert_eq!(plain(&timed), stripped);
+
+    let w = subtitles::read(&wv, 1).unwrap();
+    assert_eq!(w.format, Format::WebVtt);
+    assert_eq!(w.cues[0].text, "Hello <i>there</i> &amp; <v Bob>you</v>");
+    assert_eq!((w.cues[0].id.as_deref(), w.cues[0].settings.as_deref()), (Some("intro"), Some("align:start line:10%")));
+}

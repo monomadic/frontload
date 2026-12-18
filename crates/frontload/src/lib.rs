@@ -29,6 +29,7 @@ pub mod probe;
 pub mod verify;
 pub mod tags;
 pub mod chapters;
+pub mod subtitles;
 
 pub use check::{Finding, Report, check};
 pub use probe::{Container, Info, probe};

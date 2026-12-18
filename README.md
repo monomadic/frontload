@@ -40,7 +40,12 @@ common names such as `title` to each system's keys.
 `frontload::chapters` reads Matroska chapters (editions, nesting and UIDs included), the MP4
 `chpl` list and QuickTime chapter tracks, and writes them back: MP4 and MOV get both forms, with
 the chapter track's samples in the spare room after the `moov`. `Chapters::marks` is the flat
-view most apps want. Every write recovers first, and `check`
+view most apps want.
+
+`frontload::subtitles` lists every subtitle track, picture formats included, and reads text
+tracks (SubRip, WebVTT and ASS in MKV; timed text and WebVTT in MP4) as cues. It reads and writes
+`.srt`, `.vtt`, `.ass` and `.ssa` files and converts between them; a converted cue keeps what it
+was, so converting back restores ASS styling exactly. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
