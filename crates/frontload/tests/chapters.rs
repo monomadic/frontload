@@ -1,0 +1,199 @@
+//! Chapters: written in place when they fit, through a checked copy when not, and read back
+//! from every form.
+
+use std::path::{Path, PathBuf};
+
+use frontload::chapters::{self, Chapter, ChapterDisplay, Chapters, Edition, Mark, Source};
+use frontload::media::isobmff::{AvcConfig, Mp4Writer};
+use frontload::mkv::{self, MuxOptions, TrackKind, TrackSpec};
+use frontload::mp4::{self, Brand, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use frontload::tags::{Error, Written};
+use frontload::verify::packets;
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frontload-chapters-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
+fn rw(path: &Path) -> std::fs::File {
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).unwrap()
+}
+
+fn entry() -> SampleEntry {
+    SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48)
+}
+
+fn sample(i: u32) -> WriteSample<'static> {
+    static DATA: [u8; 64] = [7; 64];
+    WriteSample { data: &DATA, duration: 1, composition_offset: 0, is_sync: i.is_multiple_of(25) }
+}
+
+/// Four seconds of video at 25 frames a second, with the moov in front and room after it.
+fn roomy(path: &Path, brand: Brand) {
+    let mut w = mp4::Writer::new(rw(path), WriterOptions::new(brand), mp4::Plan::new(100, 1)).unwrap();
+    let v = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+    for i in 0..100 {
+        w.write_sample(v, sample(i)).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+/// The same with the moov at the end and no room.
+fn tight(path: &Path) {
+    let mut w = Mp4Writer::new(rw(path), WriterOptions::new(Brand::Mp4)).unwrap();
+    let v = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+    for i in 0..100 {
+        w.write_sample(v, sample(i)).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn mkv_file(path: &Path) {
+    let mut v = TrackSpec::new(TrackKind::Video, "V_UNCOMPRESSED");
+    v.default_duration_ns = Some(40_000_000);
+    v.video_size = Some((16, 16));
+    let mut w = mkv::Writer::new(rw(path), vec![v], MuxOptions::default(), mkv::Plan::new(4_000_000_000)).unwrap();
+    for i in 0..100u64 {
+        w.write_frame(0, (i * 40_000_000) as i64, i % 25 == 0, &[i as u8; 64], None).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn mark(s: f64, title: &str) -> Mark {
+    Mark { start_ns: (s * 1e9) as u64, end_ns: None, title: title.into() }
+}
+
+fn titles(path: &Path) -> Vec<(u64, String)> {
+    chapters::read(path).unwrap().marks().into_iter().map(|m| (m.start_ns, m.title)).collect()
+}
+
+/// The video's packets, which no chapter edit may touch.
+fn video(path: &Path) -> Vec<frontload::verify::Packet> {
+    packets(path).unwrap().into_iter().find(|t| t.kind == "video").unwrap().packets
+}
+
+#[test]
+fn mp4_chapters_are_written_in_place_in_both_forms() {
+    let p = temp("roomy.mp4");
+    roomy(&p, Brand::Mp4);
+    let media = video(&p);
+    let len = std::fs::metadata(&p).unwrap().len();
+    let marks = [mark(0.0, "Opening"), mark(1.5, "Middle — ünïcode"), mark(3.0, "End")];
+    assert!(matches!(chapters::set_marks(&p, &marks).unwrap(), Written::InPlace(_)));
+    assert_eq!(std::fs::metadata(&p).unwrap().len(), len);
+    let read = chapters::read(&p).unwrap();
+    assert_eq!(read.found_in, [Source::ChapterTrack, Source::Chpl]);
+    assert_eq!(
+        read.marks().iter().map(|m| (m.start_ns, m.title.as_str())).collect::<Vec<_>>(),
+        [(0, "Opening"), (1_500_000_000, "Middle — ünïcode"), (3_000_000_000, "End")]
+    );
+    assert_eq!(read.marks()[2].end_ns, Some(4_000_000_000));
+    assert_eq!(video(&p), media);
+    assert!(frontload::check(&p).unwrap().ok(), "{:?}", frontload::check(&p).unwrap().findings);
+
+    // Replacing them takes out the old chapter track rather than adding a second one.
+    assert!(matches!(chapters::set_marks(&p, &[mark(0.5, "Late start"), mark(2.0, "Two")]).unwrap(), Written::InPlace(_)));
+    assert_eq!(titles(&p), [(500_000_000, "Late start".to_string()), (2_000_000_000, "Two".to_string())]);
+    let tracks = packets(&p).unwrap();
+    assert_eq!(tracks.len(), 2, "{:?}", tracks.iter().map(|t| &t.kind).collect::<Vec<_>>());
+
+    // And no chapters removes both forms.
+    chapters::set_marks(&p, &[]).unwrap();
+    let read = chapters::read(&p).unwrap();
+    assert!(read.editions.is_empty() && read.found_in.is_empty());
+    assert_eq!(packets(&p).unwrap().len(), 1);
+    assert_eq!(video(&p), media);
+    // Tags still fit in the room the chapters left.
+    let t = frontload::tags::Change::Set {
+        system: frontload::tags::System::Ilst,
+        scope: frontload::tags::Scope::File,
+        key: "©nam".into(),
+        value: frontload::tags::Value::Text("t".into()),
+    };
+    assert!(matches!(frontload::tags::write(&p, &[t]).unwrap(), Written::InPlace(_)));
+}
+
+#[test]
+fn chapters_too_big_for_the_room_go_through_a_copy() {
+    let p = temp("tight.mp4");
+    tight(&p);
+    let media = video(&p);
+    assert_eq!(chapters::set_marks(&p, &[mark(0.0, "A"), mark(2.0, "B")]).unwrap(), Written::Copied);
+    assert_eq!(titles(&p), [(0, "A".to_string()), (2_000_000_000, "B".to_string())]);
+    assert_eq!(video(&p), media);
+    assert!(frontload::check(&p).unwrap().ok(), "{:?}", frontload::check(&p).unwrap().findings);
+    assert!(matches!(chapters::set_marks(&p, &[mark(0.0, "C")]).unwrap(), Written::InPlace(_)));
+}
+
+#[test]
+fn a_mov_gets_quicktime_chapters() {
+    let p = temp("chapters.mov");
+    roomy(&p, Brand::Mov);
+    chapters::set_marks(&p, &[mark(0.0, "One"), mark(1.0, "Two")]).unwrap();
+    assert_eq!(titles(&p), [(0, "One".to_string()), (1_000_000_000, "Two".to_string())]);
+}
+
+#[test]
+fn what_an_mp4_cannot_hold_is_refused() {
+    let p = temp("refuse.mp4");
+    roomy(&p, Brand::Mp4);
+    let before = std::fs::read(&p).unwrap();
+    let two_editions = Chapters { editions: vec![Chapters::from_marks(&[mark(0.0, "a")]).editions[0].clone(); 2], found_in: Vec::new() };
+    let too_many: Vec<Mark> = (0..256).map(|i| mark(f64::from(i) / 100.0, "x")).collect();
+    let long = "x".repeat(256);
+    for bad in [
+        two_editions,
+        Chapters::from_marks(&too_many),
+        Chapters::from_marks(&[mark(1.0, "b"), mark(0.5, "a")]),
+        Chapters::from_marks(&[mark(0.0, &long)]),
+        Chapters::from_marks(&[mark(9.0, "after the end")]),
+    ] {
+        assert!(matches!(chapters::write(&p, &bad), Err(Error::Unsupported(_))));
+    }
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+}
+
+#[test]
+fn matroska_keeps_editions_nesting_and_uids() {
+    let p = temp("chapters.mkv");
+    mkv_file(&p);
+    let display = |s: &str| ChapterDisplay { string: s.into(), languages: vec!["eng".into()], languages_bcp47: Vec::new(), countries: Vec::new() };
+    let chapter = |uid: u64, start: u64, title: &str, children: Vec<Chapter>| Chapter {
+        uid,
+        string_uid: None,
+        start_ns: start,
+        end_ns: Some(start + 1_000_000_000),
+        hidden: false,
+        enabled: true,
+        displays: vec![display(title)],
+        children,
+    };
+    let model = Chapters {
+        editions: vec![
+            Edition {
+                uid: Some(11),
+                hidden: false,
+                default: true,
+                ordered: false,
+                chapters: vec![chapter(1, 0, "Part one", vec![chapter(2, 0, "Scene", vec![])]), chapter(3, 2_000_000_000, "Part two", vec![])],
+            },
+            Edition { uid: Some(12), hidden: true, default: false, ordered: true, chapters: vec![chapter(4, 0, "Hidden edition", vec![])] },
+        ],
+        found_in: Vec::new(),
+    };
+    let w = chapters::write(&p, &model).unwrap();
+    assert!(matches!(w, Written::InPlace(_) | Written::Copied));
+    let read = chapters::read(&p).unwrap();
+    assert_eq!(read.found_in, [Source::Matroska]);
+    assert_eq!(read.editions, model.editions);
+    assert_eq!(read.marks().iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["Part one", "Part two"]);
+
+    // A smaller edit fits where the chapters are now.
+    assert!(matches!(chapters::set_marks(&p, &[mark(0.0, "Only")]).unwrap(), Written::InPlace(_)));
+    assert_eq!(titles(&p), [(0, "Only".to_string())]);
+    assert!(matches!(chapters::set_marks(&p, &[]).unwrap(), Written::InPlace(_)));
+    assert!(chapters::read(&p).unwrap().editions.is_empty());
+}

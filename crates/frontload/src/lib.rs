@@ -28,6 +28,7 @@ pub mod mp4;
 pub mod probe;
 pub mod verify;
 pub mod tags;
+pub mod chapters;
 
 pub use check::{Finding, Report, check};
 pub use probe::{Container, Info, probe};

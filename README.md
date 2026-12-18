@@ -13,6 +13,7 @@ frontload::mkv::write_plan(&edit_plan)?;              // a tag edit that survive
 frontload::mp4::copy::copy(src, dst, Default::default())?; // lossless copy, moov in front
 frontload::mkv::copy::copy(src, dst, Default::default())?; // lossless copy, Cues in front
 frontload::tags::set_common(path, &Names::default(), "title", "A title")?; // every tag system
+frontload::chapters::set_marks(path, &marks)?;           // MKV chapters, or chpl + a chapter track
 ```
 
 `frontload::inplace` makes small edits safe. On APFS it clones the file, edits the clone and
@@ -34,7 +35,12 @@ Segment cut short are refused; those are repairs.
 QuickTime `udta` text, XMP and ID3) into one list, each tag with the bytes it was stored as, and
 writes `mdta`, `ilst`, `udta` and Matroska tags. A change that fits the spare room is written
 in place; one that does not goes through a checked copy that replaces the file. `Names` maps
-common names such as `title` to each system's keys. Every write recovers first, and `check`
+common names such as `title` to each system's keys.
+
+`frontload::chapters` reads Matroska chapters (editions, nesting and UIDs included), the MP4
+`chpl` list and QuickTime chapter tracks, and writes them back: MP4 and MOV get both forms, with
+the chapter track's samples in the spare room after the `moov`. `Chapters::marks` is the flat
+view most apps want. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long

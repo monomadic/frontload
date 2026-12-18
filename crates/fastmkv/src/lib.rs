@@ -73,6 +73,8 @@ pub struct Mkv {
     pub info: Option<Info>,
     pub tags: Vec<TagsAt>,
     pub(crate) track_edits: Vec<rotation::TracksEdit>,
+    /// A replacement for the `Chapters` element's body; `Some(None)` removes it.
+    pub(crate) chapters: Option<Option<Vec<u8>>>,
     pub(crate) rotation_header: Option<Vec<u8>>,
 }
 
@@ -209,6 +211,16 @@ impl Mkv {
         self.info.as_ref().and_then(Info::title)
     }
 
+    /// Replace the body of the `Chapters` element, or add one, or with `None` remove it. The
+    /// body is written as given. A file with more than one `Chapters` element is refused.
+    pub fn set_chapters(&mut self, body: Option<Vec<u8>>) -> Result<()> {
+        if self.survey.elements.iter().filter(|e| e.id == ebml::CHAPTERS).count() > 1 {
+            return error::refuse(Kind::Malformed, "the file has more than one Chapters element");
+        }
+        self.chapters = Some(body);
+        Ok(())
+    }
+
     /// Set or clear `Info\Title`. This is separate from a `TITLE` tag;
     /// a caller that wants both sets both.
     pub fn set_title(&mut self, title: Option<&str>) -> Result<()> {
@@ -253,6 +265,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Mkv> {
         info,
         tags,
         track_edits: Vec::new(),
+        chapters: None,
         rotation_header: None,
     })
 }

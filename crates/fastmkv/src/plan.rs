@@ -119,6 +119,16 @@ impl Mkv {
                 body: Some(t.body.clone()),
             });
         }
+        if let Some(body) = &self.chapters {
+            let old = self.survey.elements.iter().find(|e| e.id == ebml::CHAPTERS).copied();
+            if old.is_some() || body.is_some() {
+                work.push(Work {
+                    id: ebml::CHAPTERS,
+                    old,
+                    body: body.clone(),
+                });
+            }
+        }
         for at in self.tags.iter().filter(|t| t.dirty) {
             let body = tags_body(&at.tags);
             if at.element.is_some() || body.is_some() {

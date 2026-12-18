@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::inplace;
 
 #[path = "tags_mp4.rs"]
-mod mp4;
+pub(crate) mod mp4;
 
 /// Where a tag is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -388,7 +388,7 @@ fn copy_path(path: &Path) -> PathBuf {
 
 /// Make a copy with `make`, which must write and check it, then rename it over `path`. The
 /// copy is deleted if anything fails, and `path` is left as it was.
-fn replace_with_copy(path: &Path, make: impl FnOnce(&Path) -> std::result::Result<(), String>) -> Result<()> {
+pub(crate) fn replace_with_copy(path: &Path, make: impl FnOnce(&Path) -> std::result::Result<(), String>) -> Result<()> {
     let tmp = copy_path(path);
     let _ = fs::remove_file(&tmp);
     let done = make(&tmp).and_then(|()| {
