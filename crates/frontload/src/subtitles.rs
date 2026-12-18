@@ -796,3 +796,244 @@ fn wvtt_cues(data: &[u8], start: u64, end: u64) -> Vec<Cue> {
     }
     out
 }
+
+// ---- Adding a track -------------------------------------------------------------------------
+
+/// How a new subtitle track is described.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackOptions {
+    /// An ISO 639-2 code such as `eng`; `und` when not given.
+    pub language: Option<String>,
+    pub name: Option<String>,
+    /// Shown unless the viewer picks another track.
+    pub default: bool,
+}
+
+/// What [`add`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub written: Written,
+    /// The new track's MP4 track ID.
+    pub id: u64,
+    /// Cues whose styling the track's format could not hold, kept as plain text.
+    pub markup_dropped: usize,
+    /// Cues that overlapped another and were shown together with it, as one sample.
+    pub overlaps_joined: usize,
+}
+
+pub use crate::tags::Written;
+
+/// A `tx3g` sample: the text's length and the text.
+fn tx3g_sample(text: &str) -> Vec<u8> {
+    let mut s = (text.len() as u16).to_be_bytes().to_vec();
+    s.extend(text.as_bytes());
+    s
+}
+
+/// The `tx3g` sample description ffmpeg writes: centred at the bottom, white Arial at 16 on
+/// no background, so players and ffmpeg show the text with no styling of their own.
+fn tx3g_entry() -> crate::tags::mp4::Bx {
+    let mut p = vec![0, 0, 0, 0, 0, 0, 0, 1];
+    p.extend([0, 0, 0, 0]);
+    p.extend([1, 0xFF]);
+    p.extend([0, 0, 0, 0xFF]);
+    p.extend([0; 8]);
+    p.extend([0, 0, 0, 0, 0, 1, 0, 0x10, 0xFF, 0xFF, 0xFF, 0xFF]);
+    let mut ftab = vec![0, 1, 0, 1, 5];
+    ftab.extend(b"Arial");
+    p.extend(crate::tags::mp4::Bx::leaf(b"ftab", &ftab).bytes());
+    crate::tags::mp4::Bx::new(b"tx3g", p, Vec::new())
+}
+
+/// ISO 639-2 packed into 15 bits, as `mdhd` holds it.
+fn pack_language(lang: &str) -> Option<u16> {
+    let b = lang.as_bytes();
+    (b.len() == 3 && b.iter().all(u8::is_ascii_lowercase)).then(|| b.iter().fold(0u16, |acc, c| acc << 5 | u16::from(c - 0x60)))
+}
+
+/// Cues as back-to-back samples: an empty one for each gap, and overlapping cues shown
+/// together. Times are in milliseconds.
+fn timeline(cues: &[Cue]) -> (Vec<(u32, String)>, usize) {
+    let ms = |ns: u64| ns / 1_000_000;
+    let mut edges: Vec<u64> = cues.iter().flat_map(|c| [ms(c.start_ns), ms(c.end_ns)]).collect();
+    edges.push(0);
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out: Vec<(u32, String)> = Vec::new();
+    let mut joined = 0;
+    for w in edges.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let on: Vec<&str> =
+            cues.iter().filter(|c| ms(c.start_ns) <= a && ms(c.end_ns) >= b && ms(c.end_ns) > ms(c.start_ns)).map(|c| c.text.as_str()).collect();
+        joined += usize::from(on.len() > 1);
+        let text = on.join("\n");
+        let d = u32::try_from(b - a).unwrap_or(u32::MAX);
+        match out.last_mut() {
+            Some((len, t)) if *t == text => *len += d,
+            _ => out.push((d, text)),
+        }
+    }
+    (out, joined)
+}
+
+/// Add `subs` to the MP4 or MOV at `path` as a new timed text (`tx3g`) track, in place when
+/// it fits the room after the `moov`, through a checked copy when it does not. Styling timed
+/// text cannot hold is dropped from the text and counted in [`Added::markup_dropped`].
+pub fn add(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> {
+    if is_matroska(path)? {
+        return Err(Error::Unsupported("adding a subtitle track to a Matroska file is not written yet".into()));
+    }
+    let lang = match opts.language.as_deref() {
+        None => 0x55C4,
+        Some(l) => pack_language(l).ok_or_else(|| Error::Unsupported(format!("{l:?} is not an ISO 639-2 code")))?,
+    };
+    if let Some(n) = &opts.name
+        && n.len() > 255
+    {
+        return Err(Error::Unsupported("a track name is at most 255 bytes".into()));
+    }
+    // ASS Comment events are never shown.
+    let mut plain = subs.convert(Format::TimedText);
+    plain.cues.retain(|c| c.origin.as_ref().and_then(|o| o.ass.as_ref()).is_none_or(|f| f.kind != "Comment"));
+    let styled = |t: &str| match subs.format {
+        Format::Ass { .. } => t.contains('{'),
+        _ => strip_tags(t) != t,
+    };
+    let markup_dropped = subs.cues.iter().filter(|c| styled(&c.text)).count();
+    if let Some(c) = plain.cues.iter().find(|c| c.text.len() > usize::from(u16::MAX)) {
+        return Err(Error::Unsupported(format!("a cue at {} ns is longer than timed text holds", c.start_ns)));
+    }
+    let (samples, overlaps_joined) = timeline(&plain.cues);
+    let id = std::cell::Cell::new(0u64);
+    let plan = |body: &[u8], family: crate::tags::Family, wide: bool| -> Result<crate::chapters::Mp4Edit> {
+        use crate::chapters::{MATRIX, mvhd, trak_handler, u32b};
+        use crate::tags::mp4::{Bx, parse};
+        let moov = parse(body)?;
+        let (_, _, next_id) = mvhd(&moov)?;
+        id.set(u64::from(next_id));
+        let (w, h) = moov
+            .iter()
+            .filter(|b| &b.kind == b"trak" && trak_handler(b).as_ref() == Some(b"vide"))
+            .find_map(|t| {
+                parse(t.payload()).ok()?.into_iter().find(|k| &k.kind == b"tkhd").map(|k| {
+                    let p = k.payload();
+                    let at = p.len().saturating_sub(8);
+                    (
+                        u32::from_be_bytes(p[at..at + 4].try_into().unwrap_or_default()) >> 16,
+                        u32::from_be_bytes(p[at + 4..].try_into().unwrap_or_default()) >> 16,
+                    )
+                })
+            })
+            .unwrap_or((0, 0));
+        let qt = family == crate::tags::Family::QuickTime;
+        let data: Vec<u8> = samples.iter().flat_map(|(_, t)| tx3g_sample(t)).collect();
+        let total: u64 = samples.iter().map(|(d, _)| u64::from(*d)).sum();
+        let samples = samples.clone();
+        let name = opts.name.clone();
+        let default = opts.default;
+        let body = body.to_vec();
+        let build = move |base: u64| -> Result<Vec<u8>> {
+            let mut moov = parse(&body)?;
+            let (movie_ts, _, next_id) = mvhd(&moov)?;
+            let shown = (u128::from(total) * u128::from(movie_ts) / 1000) as u64;
+            let mut tkhd = vec![0, 0, 0, if default { 3 } else { 2 }];
+            tkhd.extend([0; 8]);
+            tkhd.extend(u32b(next_id));
+            tkhd.extend([0; 4]);
+            tkhd.extend(u32b(u32::try_from(shown).unwrap_or(u32::MAX)));
+            tkhd.extend([0; 8]);
+            tkhd.extend([0, 0, 0, 3, 0, 0, 0, 0]);
+            MATRIX.iter().for_each(|v| tkhd.extend(v.to_be_bytes()));
+            tkhd.extend(u32b(w << 16));
+            tkhd.extend(u32b(h << 16));
+            let mut mdhd = vec![0u8; 12];
+            mdhd.extend(u32b(1000));
+            mdhd.extend(u32b(u32::try_from(total).unwrap_or(u32::MAX)));
+            mdhd.extend(lang.to_be_bytes());
+            mdhd.extend([0; 2]);
+            let mut hdlr = vec![0u8; 4];
+            hdlr.extend(if qt { *b"mhlr" } else { [0; 4] });
+            hdlr.extend(b"sbtl");
+            hdlr.extend([0; 12]);
+            if qt {
+                hdlr.push(15);
+                hdlr.extend(b"SubtitleHandler");
+            } else {
+                hdlr.extend(b"SubtitleHandler\0");
+            }
+            let mut minf = vec![if qt {
+                let mut gmin = vec![0u8; 4];
+                gmin.extend(0x40u16.to_be_bytes());
+                [0x8000u16; 3].iter().for_each(|v| gmin.extend(v.to_be_bytes()));
+                gmin.extend([0; 4]);
+                Bx::new(b"gmhd", Vec::new(), vec![Bx::leaf(b"gmin", &gmin)])
+            } else {
+                Bx::leaf(b"nmhd", &[0; 4])
+            }];
+            if qt {
+                let mut dh = vec![0u8; 4];
+                dh.extend(b"dhlrurl ");
+                dh.extend([0; 13]);
+                minf.push(Bx::leaf(b"hdlr", &dh));
+            }
+            minf.push(Bx::new(b"dinf", Vec::new(), vec![Bx::new(b"dref", vec![0, 0, 0, 0, 0, 0, 0, 1], vec![Bx::leaf(b"url ", &[0, 0, 0, 1])])]));
+            let n = samples.len() as u32;
+            let mut stsd = vec![0u8; 4];
+            stsd.extend(u32b(1));
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for (d, _) in &samples {
+                match runs.last_mut() {
+                    Some((c, v)) if v == d => *c += 1,
+                    _ => runs.push((1, *d)),
+                }
+            }
+            let mut stts = vec![0u8; 4];
+            stts.extend(u32b(runs.len() as u32));
+            runs.iter().for_each(|(c, d)| {
+                stts.extend(u32b(*c));
+                stts.extend(u32b(*d));
+            });
+            let mut stsc = vec![0u8; 4];
+            stsc.extend(u32b(1));
+            [1, n, 1].iter().for_each(|v| stsc.extend(u32b(*v)));
+            let mut stsz = vec![0u8; 8];
+            stsz.extend(u32b(n));
+            samples.iter().for_each(|(_, t)| stsz.extend(u32b(tx3g_sample(t).len() as u32)));
+            let mut stco = vec![0u8; 4];
+            stco.extend(u32b(1));
+            let offsets = if wide {
+                stco.extend(base.to_be_bytes());
+                Bx::leaf(b"co64", &stco)
+            } else {
+                stco.extend(u32b(base as u32));
+                Bx::leaf(b"stco", &stco)
+            };
+            minf.push(Bx::new(
+                b"stbl",
+                Vec::new(),
+                vec![
+                    Bx::new(b"stsd", stsd, vec![tx3g_entry()]),
+                    Bx::leaf(b"stts", &stts),
+                    Bx::leaf(b"stsc", &stsc),
+                    Bx::leaf(b"stsz", &stsz),
+                    offsets,
+                ],
+            ));
+            let mdia = Bx::new(b"mdia", Vec::new(), vec![Bx::leaf(b"mdhd", &mdhd), Bx::leaf(b"hdlr", &hdlr), Bx::new(b"minf", Vec::new(), minf)]);
+            let mut kids = vec![Bx::leaf(b"tkhd", &tkhd), mdia];
+            if let Some(n) = &name {
+                kids.push(Bx::new(b"udta", Vec::new(), vec![Bx::leaf(b"name", n.as_bytes())]));
+            }
+            let last = moov.iter().rposition(|b| &b.kind == b"trak").unwrap_or(moov.len().saturating_sub(1));
+            moov.insert(last + 1, Bx::new(b"trak", Vec::new(), kids));
+            if let Some(m) = moov.iter_mut().find(|b| &b.kind == b"mvhd") {
+                let end = m.raw.len();
+                m.raw[end - 4..].copy_from_slice(&u32b(next_id.saturating_add(1)));
+            }
+            Ok(moov.iter().flat_map(Bx::bytes).collect())
+        };
+        Ok(crate::chapters::Mp4Edit { body: Box::new(build), samples: data })
+    };
+    let written = crate::chapters::place(path, &plan)?;
+    Ok(Added { written, id: id.get(), markup_dropped, overlaps_joined })
+}

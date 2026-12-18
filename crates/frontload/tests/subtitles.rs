@@ -219,3 +219,59 @@ fn tracks_ffmpeg_wrote_read_as_cues() {
     assert_eq!(w.cues[0].text, "Hello <i>there</i> &amp; <v Bob>you</v>");
     assert_eq!((w.cues[0].id.as_deref(), w.cues[0].settings.as_deref()), (Some("intro"), Some("align:start line:10%")));
 }
+
+#[test]
+fn a_sidecar_file_adds_a_timed_text_track_to_an_mp4() {
+    let src = temp("plain.mp4");
+    let made = ffmpeg(&["-f", "lavfi", "-i", "color=c=black:s=64x48:d=70:r=5", "-c:v", "mpeg4", src.to_str().unwrap()]);
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("ffmpeg is not installed: skipped");
+        return;
+    }
+    assert!(made);
+    let before = temp("plain-before.mp4");
+    std::fs::copy(&src, &before).unwrap();
+    // A file ffmpeg wrote has no room, so the first track goes through a copy; the copy has
+    // room, so the second is written in place.
+    let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
+    let opts = subtitles::TrackOptions { language: Some("fra".into()), name: Some("Signs".into()), default: true };
+    let added = subtitles::add(&src, &ass, &opts).unwrap();
+    assert_eq!(added.written, subtitles::Written::Copied);
+    assert_eq!((added.markup_dropped, added.overlaps_joined), (2, 0));
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    let second = subtitles::add(&src, &srt, &subtitles::TrackOptions::default()).unwrap();
+    assert!(matches!(second.written, subtitles::Written::InPlace(_)), "{second:?}");
+    assert_eq!(second.id, added.id + 1);
+
+    let tracks = subtitles::tracks(&src).unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!((tracks[0].language.as_deref(), tracks[0].name.as_deref(), tracks[0].default), (Some("fra"), Some("Signs"), true));
+    assert_eq!(tracks[1].language, None);
+    let back = subtitles::read(&src, tracks[1].index).unwrap();
+    let plain: Vec<_> = back.cues.iter().map(|c| (c.start_ns, c.end_ns, c.text.as_str())).collect();
+    assert_eq!(plain, [(500_000_000, 2_000_000_000, "Hello there"), (2_500_000_000, 64_250_000_000, "Two lines\n& a second, with bold")]);
+    let signs = subtitles::read(&src, tracks[0].index).unwrap();
+    assert_eq!(signs.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Hello there, friend", "A sign\nsecond line"]);
+
+    // Cues shown at once share a sample.
+    let both = Subtitles {
+        format: Format::SubRip,
+        header: None,
+        cues: vec![Cue::new(0, 2_000_000_000, "one"), Cue::new(1_000_000_000, 3_000_000_000, "two")],
+        original_header: None,
+    };
+    let third = subtitles::add(&src, &both, &subtitles::TrackOptions::default()).unwrap();
+    assert_eq!(third.overlaps_joined, 1);
+    let joined = subtitles::read(&src, subtitles::tracks(&src).unwrap()[2].index).unwrap();
+    assert_eq!(joined.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["one", "one\ntwo", "two"]);
+
+    // ffmpeg reads the cues back too, and the video is untouched.
+    let out =
+        Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i", src.to_str().unwrap(), "-map", "0:s:1", "-f", "srt", "-"]).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "1\n00:00:00,500 --> 00:00:02,000\nHello there\n\n2\n00:00:02,500 --> 00:01:04,250\nTwo lines\n& a second, with bold\n\n"
+    );
+    let v = frontload::verify::packets(&before).unwrap();
+    assert_eq!(format!("{:?}", frontload::verify::packets(&src).unwrap()[0].packets), format!("{:?}", v[0].packets));
+}
