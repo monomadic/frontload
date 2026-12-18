@@ -14,7 +14,26 @@ frontload::mp4::copy::copy(src, dst, Default::default())?; // lossless copy, moo
 frontload::mkv::copy::copy(src, dst, Default::default())?; // lossless copy, Cues in front
 frontload::tags::set_common(path, &Names::default(), "title", "A title")?; // every tag system
 frontload::chapters::set_marks(path, &marks)?;           // MKV chapters, or chpl + a chapter track
+frontload::subtitles::add(path, &subtitles::parse_file(srt)?, &opts)?; // a sidecar as a new track
+frontload::tracks::change(path, &changes)?;              // language, name, flags, order, removal
+let plan = edits.plan(path)?; plan.apply()?;             // tags, tracks and chapters in one write
+frontload::repair::repair(src, dst, Default::default())?; // fix a broken file into a new one
+frontload::convert::convert(src, dst, &Default::default())?; // MKV <-> MP4/MOV, no re-encoding
 ```
+
+| Module | What it does |
+|---|---|
+| `probe`, `check` | Container and duration from the first bytes; every policy rule a file breaks. |
+| `verify` | Proves a copy kept every packet, tag and chapter. |
+| `inplace` | Safe small writes: clone and rename on APFS, a journal elsewhere. |
+| `mkv`, `mp4` | Policy writers, lossless copies (`mkv::copy`, `mp4::copy`), in-place edit plans. |
+| `tags` | Every tag system read into one list; Matroska, `mdta`, `ilst` and `udta` written. |
+| `chapters` | Matroska chapters, MP4 `chpl` and QuickTime chapter tracks, read and written. |
+| `subtitles` | Subtitle tracks and `.srt`/`.vtt`/`.ass` files: read, convert, extract, add. |
+| `tracks` | Track language, name, default and forced flags, order and removal. |
+| `edit` | Several kinds of edit planned and applied as one transaction. |
+| `repair` | Diagnoses and fixes damaged or badly laid out files. |
+| `convert` | MKV to MP4/MOV and back, with sidecars for what the target cannot hold. |
 
 `frontload::inplace` makes small edits safe. On APFS it clones the file, edits the clone and
 renames it over the original, so a failure leaves the file fully old or fully new. Elsewhere
@@ -51,7 +70,8 @@ SubRip, WebVTT or ASS in an MKV, through a checked copy whose clusters gain the 
 their ends.
 
 `frontload::tracks` sets any track's language, name, default and forced flags, reorders tracks,
-and removes them from MP4 and MOV, all in one write that never touches the media. **Removal is logical.** The original samples
+and removes them from MP4 and MOV (removing one from MKV is refused for now), all in one write
+that never touches the media. **Removal is logical.** The original samples
 remain recoverable in the file and in ordinary copies. Do not use track removal for redaction.
 
 `frontload::repair` diagnoses and repairs Matroska, MP4 and MOV files. Safe fixes (unknown Segment and cluster
@@ -59,19 +79,27 @@ sizes, a missing duration, a missing index) are always made; salvage fixes (a fi
 damaged stretches, clusters whose checksum fails) keep every complete block and are made only
 when asked. For MP4 and MOV the safe fixes are an index at the end or in fragments, a duration of 0,
 and HEVC tagged `hev1` when `hvc1` would do; a file cut short after its `moov` keeps the samples
-that are there, and bytes after the last box are left out.
+that are there, and bytes after the last box are left out. The repaired file is written in the
+policy layout and its packets checked. Every write recovers first, and `check` reports a journal
+left behind.
 
-`frontload::convert` converts between Matroska and MP4/MOV without re-encoding: every video and
-audio packet keeps its bytes, and the conversion checks it. Codec configuration, timing, language,
-track names, text tags, the flat chapter list and text subtitles are translated. What the target
-cannot hold goes to sidecars named after the new file: a track of its own (`film.2.fre.mka`,
-`film.4.eng.sup`), the original subtitles when translating lost styling (`film.3.ger.ass`), and
-attachments, chapter editions and targeted tags in `film.extra.mkv`. The new file gets a short manifest tag naming
-its sidecars; converting it back reads them, so a file converted there and back has its tracks
-in their places with their ids, its original subtitles, attachments, chapters and tags again.
-Rotation, cover art (an MKV `cover.jpg` attachment), and E-AC-3 7.1 (dependent substreams) are
-translated too. The repaired file is written in the policy layout and its packets checked. Every write recovers first, and `check`
-reports a journal left behind.
+`frontload::convert` converts between Matroska and MP4/MOV without re-encoding. Every video and
+audio packet keeps its bytes, and the conversion checks that before it keeps the new file.
+Timestamps are exact from MKV to MP4 and within 0.05 ms the other way.
+
+- **Codecs:** H.264, HEVC, AV1, VP9, ProRes, MJPEG, APV and MPEG-4 Part 2 video; AAC, Opus,
+  FLAC, MP3, PCM, AC-3 and E-AC-3 (7.1 included) audio.
+- **Translated:** codec configuration, timing and start delays, colour and HDR metadata, pixel
+  aspect, rotation, language, track names, text tags, cover art (an MKV `cover.jpg`
+  attachment), the flat chapter list, and text subtitles. A timecode track becomes a `TIMECODE`
+  tag.
+- **Sidecars**, named after the new file, for what the target cannot hold: a track of its own
+  (`film.2.fre.mka`, `film.4.eng.sup`), the original subtitles when translating lost styling
+  (`film.3.ger.ass`), and attachments, chapter editions and targeted tags in `film.extra.mkv`.
+- **Converting back:** a conversion that leaves sidecars writes a short manifest tag
+  (`com.frontload.convert` or `FRONTLOAD_CONVERT`). Converting that file back reads the
+  sidecars beside it and restores the tracks in their places with their ids and references,
+  the original subtitles, attachments, chapters and tags.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
 the file will be (`Plan`) so the reserve fits.
@@ -100,7 +128,7 @@ These counts do not predict physical network requests or elapsed time.
 
 | Path | What |
 |---|---|
-| `crates/frontload` | The crate apps depend on: policy writers, `probe`, `check`, `verify`, `inplace`. |
+| `crates/frontload` | The crate apps depend on: every module in the table above. |
 | `crates/media` | `craft-media`, forked from [storytold/craft-libs](https://github.com/storytold/craft-libs): the demuxers and muxers. Patched here for the policy; otherwise kept close to upstream. |
 | `crates/fastmkv` | MKV tag, title and rotation edits in place, and `measure`; `frontload::mkv::edit`. A new `Tags` element goes into front padding when there is some. Folded in from monomadic/fastmkv with its history (`git subtree pull --prefix=crates/fastmkv`). |
 | `crates/moover` | Structural validation of finished MP4/MOV output; `frontload::mp4::validate`. Folded in from monomadic/moover with its history (`git subtree pull --prefix=crates/moover`). |

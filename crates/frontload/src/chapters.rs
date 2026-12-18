@@ -3,7 +3,7 @@
 //!
 //! [`read`] gives Matroska's full model: editions, nesting, UIDs, hidden and ordered flags and a
 //! title per language. Most apps want [`Chapters::marks`], a flat list of start, end and title.
-//! [`write`] takes the full model, and [`set_marks`] the flat list.
+//! [`write()`] takes the full model, and [`set_marks`] the flat list.
 //!
 //! MP4 and MOV files get both forms players read: the `chpl` list and a chapter track. They
 //! hold one flat list, so a model with more than one edition or with nested chapters is

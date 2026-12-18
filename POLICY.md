@@ -40,3 +40,9 @@ front-loaded copy with fresh room. Unchanged files are left alone. Matroska edit
 the existing layout while they fit and can consume the available Void. Use the MKV copy
 operation to normalize the index or replenish padding. Low-level patch writes do not
 normalize containers. Use check to inspect layout independently of structural validity.
+
+## Converting
+
+`frontload::convert` writes the new file through the policy writers and then the lossless copy,
+so a converted file follows these rules like any other. Nothing is re-encoded, and nothing the
+target cannot hold is dropped silently: it goes to a sidecar, and the report says so.

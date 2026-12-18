@@ -16,8 +16,18 @@
 //!
 //! The demuxers and muxers come from `craft-media`, forked from
 //! [storytold/craft-libs](https://github.com/storytold/craft-libs) into `crates/media`.
-//! [`check`] verifies a file against the policy, [`verify`] proves a copy lost nothing, and
+//! [`check()`] verifies a file against the policy, [`verify`] proves a copy lost nothing, and
 //! [`inplace`] edits a file so that a failure part-way never damages it. See `POLICY.md` for the rules in full.
+//!
+//! On top of that:
+//!
+//! - [`tags`], [`chapters`], [`subtitles`] and [`tracks`] read and change metadata in every
+//!   system the containers have, in place when the spare room allows, through a checked copy
+//!   when it does not; [`edit`] plans and applies several of them as one write.
+//! - [`mkv::copy`] and [`mp4::copy`] copy a file losslessly into the policy layout.
+//! - [`repair`] diagnoses and fixes damaged or badly laid out files.
+//! - [`convert`] moves the packets between Matroska and MP4/MOV without re-encoding, with
+//!   sidecars for what the target cannot hold, and restores them when converting back.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
