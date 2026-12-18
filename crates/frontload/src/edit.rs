@@ -170,13 +170,7 @@ impl Plan {
                     }
                     let before = crate::verify::packets(path)?;
                     let after = crate::verify::packets(tmp)?;
-                    if before.len() != after.len()
-                        || !after.iter().enumerate().all(|(i, t)| {
-                            before
-                                .get(c.tracks.order.as_ref().map_or(i, |o| o.get(i).copied().unwrap_or(usize::MAX)))
-                                .is_some_and(|b| b.packets == t.packets)
-                        })
-                    {
+                    if !crate::verify::same_packets(&before, &after, c.tracks.order.as_deref()) {
                         return Err("combined edit changed media packets".into());
                     }
                     Ok(())

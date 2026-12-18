@@ -573,8 +573,7 @@ fn add_mkv(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
         mkv.reseat_adding_blocks(tmp, fastmkv::Padding::default(), number, &blocks).map_err(crate::Cause::from)?;
         // Every track that was there keeps its packets, and the new one has a packet per block.
         let after = crate::verify::packets(tmp).map_err(crate::Cause::from)?;
-        let same =
-            after.len() == before.len() + 1 && before.iter().zip(&after).all(|(a, b)| format!("{:?}", a.packets) == format!("{:?}", b.packets));
+        let same = after.len() == before.len() + 1 && before.iter().zip(&after).all(|(a, b)| a.packets == b.packets);
         if !same || after.last().map(|t| t.packets.len()) != Some(blocks.len()) {
             return Err("the copy's packets are not the file's plus the new track's".into());
         }

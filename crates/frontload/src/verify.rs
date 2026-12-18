@@ -145,10 +145,14 @@ pub fn verify(source: &Path, copy: &Path) -> Result<Comparison, Error> {
 
 pub(crate) fn verify_except(source: &Path, copy: &Path, expected: &dyn Fn(&str) -> bool) -> Result<Comparison, Error> {
     let mut c = Comparison::default();
-    let theirs = packets(source)?;
-    match packets(copy) {
-        Ok(ours) => compare_packets(&theirs, &ours, &mut c),
-        Err(e) => c.push(Difference::Unreadable(e.to_string())),
+    if let Some(streamed) = stream_compare(source, copy)? {
+        c = streamed;
+    } else {
+        let theirs = packets(source)?;
+        match packets(copy) {
+            Ok(ours) => compare_packets(&theirs, &ours, &mut c),
+            Err(e) => c.push(Difference::Unreadable(e.to_string())),
+        }
     }
     let (a, b) = (inventory(source)?, inventory(copy)?);
     if let (Some(a), Some(b)) = (a, b)
@@ -180,6 +184,97 @@ fn expected_edits_do_not_hide_later_losses() {
     assert!(matches!(&c.differences[..],[Difference::Missing(i)] if i.path=="Tracks"));
 }
 
+pub(crate) fn same_packets(before: &[Track], after: &[Track], order: Option<&[usize]>) -> bool {
+    before.len() == after.len()
+        && order.is_none_or(|o| o.len() == before.len())
+        && after.iter().enumerate().all(|(i, t)| before.get(order.map_or(i, |o| o[i])).is_some_and(|b| b.packets == t.packets))
+}
+
+fn compare_one(track: usize, index: usize, pa: &Packet, pb: &Packet, slack: u64, c: &mut Comparison) {
+    let mut field = |field| c.push(Difference::Packet { track, index, field });
+    if pa.size == usize::MAX || pa.size != pb.size || pa.hash != pb.hash {
+        field("bytes");
+    }
+    if pa.pts_ns.abs_diff(pb.pts_ns) > slack {
+        field("time");
+    }
+    if pa.duration_ns != 0 && pb.duration_ns != 0 && pa.duration_ns.abs_diff(pb.duration_ns) > slack {
+        field("duration");
+    }
+    if pa.keyframe != pb.keyframe {
+        field("keyframe");
+    }
+}
+
+// Ordinary copies preserve packet order. If interleaving differs, start again
+// using per-track vectors so a different mux order is still accepted.
+fn stream_compare(source: &Path, copy: &Path) -> Result<Option<Comparison>, Error> {
+    let mut a = File::open(source)?;
+    let mut b = File::open(copy)?;
+    let mkv = sniff(&mut a)?;
+    if sniff(&mut b).ok() != Some(mkv) {
+        return Ok(None);
+    }
+    let mut c = Comparison::default();
+    if mkv {
+        let open = |f| crate::mkv::Demuxer::with_options(f, crate::mkv::OpenOptions { index: false, ..Default::default() });
+        let mut x = open(a).map_err(Error::Mkv)?;
+        let Ok(mut y) = open(b) else { return Ok(None) };
+        if x.tracks().len() != y.tracks().len() || x.tracks().iter().zip(y.tracks()).any(|(a, b)| a.kind != b.kind) {
+            return Ok(None);
+        }
+        let mut counts = vec![0; x.tracks().len()];
+        let slack = x.file().info.timestamp_scale.max(y.file().info.timestamp_scale);
+        loop {
+            match (x.next_packet().map_err(Error::Mkv)?, y.next_packet()) {
+                (None, Ok(None)) => break,
+                (Some(p), Ok(Some(q))) if p.track == q.track => {
+                    let i = p.track;
+                    let digest = |p: crate::mkv::Packet| Packet {
+                        pts_ns: p.pts_ns,
+                        duration_ns: p.duration_ns,
+                        keyframe: p.keyframe,
+                        size: p.data.len(),
+                        hash: hash(&p.data),
+                    };
+                    compare_one(i, counts[i], &digest(p), &digest(q), slack, &mut c);
+                    counts[i] += 1;
+                }
+                _ => return Ok(None),
+            }
+        }
+    } else {
+        let x = crate::mp4::open(&a).map_err(Error::Mp4)?;
+        let Ok(y) = crate::mp4::open(&b) else { return Ok(None) };
+        if x.tracks.len() != y.tracks.len() {
+            return Ok(None);
+        }
+        for (i, (l, r)) in x.tracks.iter().zip(&y.tracks).enumerate() {
+            if l.kind != r.kind || l.samples.len() != r.samples.len() {
+                return Ok(None);
+            }
+            let slack = 1_000_000_000u64.div_ceil(u64::from(l.timescale.min(r.timescale).max(1)));
+            for n in 0..l.samples.len() {
+                let p = mp4_packet(&x, &a, i, n);
+                let q = mp4_packet(&y, &b, i, n);
+                compare_one(i, n, &p, &q, slack, &mut c);
+            }
+        }
+    }
+    Ok(Some(c))
+}
+
+fn mp4_packet(mp4: &crate::mp4::Mp4File, file: &File, i: usize, n: usize) -> Packet {
+    let t = &mp4.tracks[i];
+    let s = &t.samples[n];
+    let ts = t.timescale.max(1);
+    let (size, hash) = match mp4.read_sample(file, i, n) {
+        Ok(data) => (data.len(), hash(&data)),
+        Err(_) => (usize::MAX, 0),
+    };
+    Packet { pts_ns: to_ns(s.pts, ts), duration_ns: to_ns(i64::from(s.duration), ts) as u64, keyframe: s.is_sync, size, hash }
+}
+
 fn compare_packets(a: &[Track], b: &[Track], c: &mut Comparison) {
     if a.len() != b.len() {
         c.push(Difference::TrackCount { source: a.len(), copy: b.len() });
@@ -193,19 +288,7 @@ fn compare_packets(a: &[Track], b: &[Track], c: &mut Comparison) {
         }
         let slack = ta.tick_ns.max(tb.tick_ns);
         for (index, (pa, pb)) in ta.packets.iter().zip(&tb.packets).enumerate() {
-            let mut field = |field| c.push(Difference::Packet { track, index, field });
-            if pa.size != pb.size || pa.hash != pb.hash {
-                field("bytes");
-            }
-            if pa.pts_ns.abs_diff(pb.pts_ns) > slack {
-                field("time");
-            }
-            if pa.duration_ns != 0 && pb.duration_ns != 0 && pa.duration_ns.abs_diff(pb.duration_ns) > slack {
-                field("duration");
-            }
-            if pa.keyframe != pb.keyframe {
-                field("keyframe");
-            }
+            compare_one(track, index, pa, pb, slack, c);
         }
     }
 }
@@ -258,13 +341,8 @@ fn mp4_packets(file: File) -> Result<Vec<Track>, Error> {
     for (i, t) in mp4.tracks.iter().enumerate() {
         let ts = t.timescale.max(1);
         let mut packets = Vec::with_capacity(t.samples.len());
-        for (n, s) in t.samples.iter().enumerate() {
-            // A sample whose bytes are not in the file reads as one that matches nothing.
-            let (size, hash) = match mp4.read_sample(&file, i, n) {
-                Ok(data) => (data.len(), hash(&data)),
-                Err(_) => (usize::MAX, 0),
-            };
-            packets.push(Packet { pts_ns: to_ns(s.pts, ts), duration_ns: to_ns(i64::from(s.duration), ts) as u64, keyframe: s.is_sync, size, hash });
+        for n in 0..t.samples.len() {
+            packets.push(mp4_packet(&mp4, &file, i, n));
         }
         tracks.push(Track { kind: format!("{:?}", t.kind).to_lowercase(), tick_ns: 1_000_000_000u64.div_ceil(u64::from(ts)), packets });
     }

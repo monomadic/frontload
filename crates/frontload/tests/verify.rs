@@ -176,3 +176,25 @@ fn check_finds_truncation_little_room_and_a_pending_journal() {
     assert_eq!(inplace::recover(&p).unwrap(), inplace::Recovery::Discarded);
     assert!(check(&p).unwrap().ok());
 }
+
+#[test]
+fn streaming_reports_late_packet_index_and_total_past_display_limit() {
+    for (name, write) in [("many.mkv", write_mkv as fn(&PathBuf)), ("many.mp4", write_mp4)] {
+        let src = temp(name);
+        write(&src);
+        let dst = temp(&format!("changed-{name}"));
+        std::fs::copy(&src, &dst).unwrap();
+        let offsets: Vec<_> = if name.ends_with("mkv") {
+            mkv::open(std::fs::File::open(&src).unwrap()).unwrap().tracks[0].samples.iter().map(|s| s.offset).collect()
+        } else {
+            mp4::open(std::fs::File::open(&src).unwrap()).unwrap().tracks[0].samples.iter().map(|s| s.offset).collect()
+        };
+        for at in &offsets[60..] {
+            flip(&dst, *at);
+        }
+        let c = verify(&src, &dst).unwrap();
+        assert_eq!(c.total, 40);
+        assert_eq!(c.differences.len(), 32);
+        assert!(matches!(c.differences[0], Difference::Packet { track: 0, index: 60, field: "bytes" }));
+    }
+}

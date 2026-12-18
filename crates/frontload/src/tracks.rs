@@ -173,13 +173,13 @@ fn change_mkv(path: &Path, changes: &Changes) -> Result<Written> {
                 // The copy is written with the staged track entries.
                 mkv.reseat(tmp, fastmkv::Padding::default()).map_err(crate::Cause::from)?;
                 // Every track's packets, in the new order.
-                let (Ok(old), Ok(new)) = (crate::verify::packets(path), crate::verify::packets(tmp)) else {
-                    return Err("the copy's packets could not be read".into());
-                };
-                let order: Vec<usize> = changes.order.clone().unwrap_or_else(|| (0..old.len()).collect());
-                let want: Vec<String> = order.iter().filter_map(|i| old.get(*i)).map(|t| format!("{:?}", t.packets)).collect();
-                let got: Vec<String> = new.iter().map(|t| format!("{:?}", t.packets)).collect();
-                if want == got { Ok(()) } else { Err("the copy's packets differ from the file's".into()) }
+                let old = crate::verify::packets(path)?;
+                let new = crate::verify::packets(tmp)?;
+                if crate::verify::same_packets(&old, &new, changes.order.as_deref()) {
+                    Ok(())
+                } else {
+                    Err("the copy's packets differ from the file's".into())
+                }
             })?;
             Ok(Written::Copied)
         }
