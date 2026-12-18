@@ -894,7 +894,7 @@ fn timeline(cues: &[Cue]) -> (Vec<(u32, String)>, usize) {
 /// text cannot hold is dropped from the text and counted in [`Added::markup_dropped`].
 pub fn add(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> {
     if is_matroska(path)? {
-        return Err(Error::Unsupported("adding a subtitle track to a Matroska file is not written yet".into()));
+        return add_mkv(path, subs, opts);
     }
     let lang = match opts.language.as_deref() {
         None => 0x55C4,
@@ -1049,4 +1049,86 @@ pub fn add(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
     };
     let written = crate::chapters::place(path, &plan)?;
     Ok(Added { written, id: id.get(), markup_dropped, overlaps_joined })
+}
+
+/// The Matroska codec ID, codec private data and block payloads for `subs`. Timed text is
+/// stored as SubRip; ASS Comment events are left out.
+fn matroska_form(subs: &Subtitles) -> (&'static str, Option<Vec<u8>>, Vec<fastmkv::NewBlock>) {
+    let block = |c: &Cue, data: Vec<u8>| fastmkv::NewBlock { start_ns: c.start_ns, duration_ns: c.end_ns.saturating_sub(c.start_ns), data };
+    match &subs.format {
+        Format::Ass { ssa } => {
+            let header = subs.header.clone().filter(|h| h.contains("[Events]")).unwrap_or_else(|| default_ass_header(*ssa));
+            let names: Vec<String> = event_format(&header, *ssa).into_iter().filter(|n| n != "Start" && n != "End").collect();
+            let shown = subs.cues.iter().filter(|c| c.ass.as_ref().is_none_or(|f| f.kind != "Comment"));
+            let blocks = shown
+                .enumerate()
+                .map(|(order, c)| {
+                    let f = c.ass.clone().unwrap_or_default();
+                    let mut values = vec![order.to_string()];
+                    values.extend(names.iter().map(|n| match n.as_str() {
+                        "Text" => c.text.clone(),
+                        "Style" => f.get(n).unwrap_or("Default").to_string(),
+                        "Layer" | "Marked" | "MarginL" | "MarginR" | "MarginV" => f.get(n).unwrap_or("0").to_string(),
+                        _ => f.get(n).unwrap_or("").to_string(),
+                    }));
+                    block(c, values.join(",").into_bytes())
+                })
+                .collect();
+            ("S_TEXT/ASS", Some(header.into_bytes()), blocks)
+        }
+        Format::WebVtt => {
+            let header = subs.header.clone().filter(|h| h.starts_with("WEBVTT")).unwrap_or_else(|| "WEBVTT".into());
+            ("S_TEXT/WEBVTT", Some(header.into_bytes()), subs.cues.iter().map(|c| block(c, c.text.clone().into_bytes())).collect())
+        }
+        _ => ("S_TEXT/UTF8", None, subs.cues.iter().map(|c| block(c, c.text.clone().into_bytes())).collect()),
+    }
+}
+
+fn add_mkv(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> {
+    use fastmkv::ebml::element_min;
+    if !subs.format.is_text() {
+        return Err(Error::Unsupported(format!("{:?} subtitles have no text to add", subs.format)));
+    }
+    let before = crate::verify::packets(path).map_err(|e| Error::Malformed(e.to_string()))?;
+    let tracks = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.to_string()))?.tracks;
+    let number = tracks.iter().map(|t| t.number).max().unwrap_or(0) + 1;
+    let (codec, private, blocks) = matroska_form(subs);
+    let mut entry = vec![
+        element_min(0xD7, &fastmkv::ebml::encode_uint(number)),
+        element_min(0x73C5, &crate::chapters::new_uid().to_be_bytes()),
+        element_min(0x83, &[0x11]),
+        element_min(0x88, &[u8::from(opts.default)]),
+        element_min(0x9C, &[0]),
+        element_min(0x86, codec.as_bytes()),
+    ];
+    if let Some(p) = &private {
+        entry.push(element_min(0x63A2, p));
+    }
+    match opts.language.as_deref() {
+        None => entry.push(element_min(0x22_B59C, b"und")),
+        Some(l) if l.len() == 3 && l.bytes().all(|b| b.is_ascii_lowercase()) => entry.push(element_min(0x22_B59C, l.as_bytes())),
+        Some(l) => {
+            entry.push(element_min(0x22_B59C, b"und"));
+            entry.push(element_min(0x22_B59D, l.as_bytes()));
+        }
+    }
+    if let Some(n) = &opts.name {
+        entry.push(element_min(0x536E, n.as_bytes()));
+    }
+    let entry = element_min(fastmkv::ebml::TRACK_ENTRY, &entry.concat());
+    let refused = |e: fastmkv::Error| Error::Unsupported(e.to_string());
+    let mut mkv = fastmkv::open(path).map_err(refused)?;
+    mkv.edit_track_entries(|entries| entries.push(entry)).map_err(refused)?;
+    crate::tags::replace_with_copy(path, |tmp| {
+        mkv.reseat_adding_blocks(tmp, fastmkv::Padding::default(), number, &blocks).map_err(|e| e.to_string())?;
+        // Every track that was there keeps its packets, and the new one has a packet per block.
+        let after = crate::verify::packets(tmp).map_err(|e| e.to_string())?;
+        let same =
+            after.len() == before.len() + 1 && before.iter().zip(&after).all(|(a, b)| format!("{:?}", a.packets) == format!("{:?}", b.packets));
+        if !same || after.last().map(|t| t.packets.len()) != Some(blocks.len()) {
+            return Err("the copy's packets are not the file's plus the new track's".into());
+        }
+        Ok(())
+    })?;
+    Ok(Added { written: Written::Copied, id: number, markup_dropped: 0, overlaps_joined: 0 })
 }

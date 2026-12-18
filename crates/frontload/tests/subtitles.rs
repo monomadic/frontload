@@ -347,3 +347,94 @@ fn track_flags_names_order_and_removal() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "1,spa\n0,eng\n");
 }
+
+#[test]
+fn sidecar_files_add_tracks_to_an_mkv() {
+    let p = temp("add.mkv");
+    if !ffmpeg(&["-f", "lavfi", "-i", "color=c=black:s=64x48:d=70:r=5", "-c:v", "mpeg4", p.to_str().unwrap()]) {
+        eprintln!("ffmpeg is not installed: skipped");
+        return;
+    }
+    let video = frontload::verify::packets(&p).unwrap()[0].packets.clone();
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
+    let vtt = subtitles::parse(VTT, Format::WebVtt).unwrap();
+    let a = subtitles::add(&p, &srt, &subtitles::TrackOptions { language: Some("eng".into()), name: Some("English".into()), default: true }).unwrap();
+    assert_eq!((a.written, a.id), (subtitles::Written::Copied, 2));
+    subtitles::add(&p, &ass, &subtitles::TrackOptions { language: Some("pt-BR".into()), ..Default::default() }).unwrap();
+    subtitles::add(&p, &vtt, &subtitles::TrackOptions::default()).unwrap();
+
+    let t = subtitles::tracks(&p).unwrap();
+    let seen: Vec<_> = t.iter().map(|t| (t.index, t.format.clone(), t.language.clone(), t.name.clone(), t.default)).collect();
+    assert_eq!(
+        seen,
+        [
+            (1, Format::SubRip, Some("eng".into()), Some("English".into()), true),
+            (2, Format::Ass { ssa: false }, Some("pt-BR".into()), None, false),
+            (3, Format::WebVtt, Some("und".into()), None, false),
+        ]
+    );
+    assert_eq!(subtitles::read(&p, 1).unwrap().render().unwrap(), SRT);
+    let shown: String = ASS.lines().filter(|l| !l.starts_with("Comment:")).map(|l| format!("{l}\n")).collect();
+    assert_eq!(subtitles::read(&p, 2).unwrap().render().unwrap(), shown);
+    let back = subtitles::read(&p, 3).unwrap();
+    assert_eq!(back.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vtt.cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>());
+    assert!(back.header.unwrap().contains("::cue"));
+    assert_eq!(format!("{:?}", frontload::verify::packets(&p).unwrap()[0].packets), format!("{video:?}"));
+
+    assert_eq!(bad_checksums(&p), 0);
+
+    // ffmpeg reads the new tracks as well.
+    let out =
+        Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-i", p.to_str().unwrap(), "-map", "0:s:0", "-f", "srt", "-"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), SRT);
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-i", p.to_str().unwrap(), "-map", "0:s:1", "-c", "copy", "-f", "ass", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("Dialogue: 1,0:00:02.50,0:00:04.00,Sign,,0,0,0,,{\\pos(100,50)\\c&H00FF00&}A sign\\Nsecond line")
+    );
+}
+
+/// How many level 1 elements of a Matroska file fail their CRC-32.
+fn bad_checksums(path: &Path) -> usize {
+    use fastmkv::ebml;
+    let d = std::fs::read(path).unwrap();
+    let doc = ebml::header(&d, 0).unwrap();
+    let seg_at = (doc.width() + doc.size.unwrap()) as usize;
+    let seg = ebml::header(&d[seg_at..], 0).unwrap();
+    let body = &d[seg_at + seg.width() as usize..];
+    let mut bad = 0;
+    for c in ebml::children(body, 0).unwrap() {
+        if let Ok(k) = ebml::children(c.data, 0)
+            && let Some(crc) = k.first().filter(|k| k.id == ebml::CRC32)
+        {
+            let sum = fastmkv::crc::crc32(&c.data[crc.whole.len()..]).to_le_bytes();
+            bad += usize::from(crc.data != sum);
+        }
+    }
+    bad
+}
+
+#[test]
+fn a_cue_far_from_any_cluster_start_gets_a_cluster_of_its_own() {
+    // Microsecond ticks: a block can sit only 32 ms from its cluster's start.
+    let p = temp("fine.mkv");
+    let mut v = TrackSpec::new(TrackKind::Video, "V_UNCOMPRESSED");
+    v.default_duration_ns = Some(40_000_000);
+    v.video_size = Some((16, 16));
+    let opts = MuxOptions { timestamp_scale: 1000, cluster_duration_ns: 1_000_000_000, ..MuxOptions::default() };
+    let mut w = mkv::Writer::new(std::fs::File::create(&p).unwrap(), vec![v], opts, mkv::Plan::new(4_000_000_000)).unwrap();
+    for i in 0..100u64 {
+        w.write_frame(0, (i * 40_000_000) as i64, i % 25 == 0, &[i as u8; 64], None).unwrap();
+    }
+    w.finish().unwrap();
+    let before = frontload::verify::packets(&p).unwrap();
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    subtitles::add(&p, &srt, &subtitles::TrackOptions::default()).unwrap();
+    assert_eq!(subtitles::read(&p, 1).unwrap().render().unwrap(), SRT);
+    assert_eq!(format!("{:?}", frontload::verify::packets(&p).unwrap()[0].packets), format!("{:?}", before[0].packets));
+    assert_eq!(bad_checksums(&p), 0);
+}

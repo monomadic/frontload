@@ -167,7 +167,7 @@ mod id {
 }
 
 /// A random UID, never 0.
-fn new_uid() -> u64 {
+pub(crate) fn new_uid() -> u64 {
     let mut h = RandomState::new().build_hasher();
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     h.finish().max(1)

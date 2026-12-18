@@ -45,8 +45,10 @@ view most apps want.
 `frontload::subtitles` lists every subtitle track, picture formats included, and reads text
 tracks (SubRip, WebVTT and ASS in MKV; timed text and WebVTT in MP4) as cues. It reads and writes
 `.srt`, `.vtt`, `.ass` and `.ssa` files and converts between them; a converted cue keeps what it
-was, so converting back restores ASS styling exactly. `subtitles::add` puts a sidecar's cues into an MP4 or MOV
-as a new timed text track, in the room after the `moov` or through a checked copy.
+was, so converting back restores ASS styling exactly. `subtitles::add` puts a sidecar's cues into a file as a
+new track: timed text in an MP4 or MOV, in the room after the `moov` or through a checked copy;
+SubRip, WebVTT or ASS in an MKV, through a checked copy whose clusters gain the new blocks at
+their ends.
 
 `frontload::tracks` sets any track's language, name, default and forced flags, reorders tracks,
 and removes them from MP4 and MOV, all in one write that never touches the media. Every write recovers first, and `check`

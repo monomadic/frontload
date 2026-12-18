@@ -90,7 +90,8 @@ enum Source {
     Cues(Element),
     /// Cues for a file that had none, from the caller's cue points.
     NewCues,
-    Cluster(u64),
+    /// A cluster, from this offset, with any blocks to add at its end.
+    Cluster(u64, Option<Vec<u8>>),
 }
 
 /// A point to seek to: a keyframe of `track` at `time`, in the cluster at `cluster`.
@@ -327,7 +328,31 @@ impl Mkv {
         done
     }
 
+    /// [`Mkv::reseat`], with `blocks` added to the clusters as blocks of track `track`, which
+    /// a staged [`Mkv::edit_track_entries`] should add. Each block goes at the end of the last
+    /// cluster that starts at or before it, so the clusters' other blocks, and the `Cues` that
+    /// point into them, keep their places, and a cluster's checksum is summed again. Clusters
+    /// with a `PrevSize` are refused. A block more than 32 767 ticks from its cluster's start
+    /// gets a cluster of its own, after that one.
+    pub fn reseat_adding_blocks(&self, dest: impl AsRef<Path>, padding: Padding, track: u64, blocks: &[NewBlock]) -> Result<()> {
+        let dest = dest.as_ref();
+        let mut out = OpenOptions::new().write(true).create_new(true).open(dest)?;
+        let done = self
+            .reseat_into_adding(&mut out, padding, &[], Some(&(track, blocks.to_vec())))
+            .and_then(|_| out.sync_all().map_err(Error::WriteFailed))
+            .and_then(|_| crate::open(dest).map(|_| ()));
+        if done.is_err() {
+            drop(out);
+            let _ = std::fs::remove_file(dest);
+        }
+        done
+    }
+
     fn reseat_into(&self, out: &mut File, pad: Padding, points: &[CuePoint]) -> Result<()> {
+        self.reseat_into_adding(out, pad, points, None)
+    }
+
+    fn reseat_into_adding(&self, out: &mut File, pad: Padding, points: &[CuePoint], added: Option<&(u64, Vec<NewBlock>)>) -> Result<()> {
         let s = &self.survey;
         let mut src = File::open(&self.path)?;
         let old_start = s.segment.data_offset();
@@ -404,7 +429,7 @@ impl Mkv {
             id: ebml::CLUSTER,
             old: Some(at),
             len: 0,
-            source: Source::Cluster(at),
+            source: Source::Cluster(at, None),
         }));
         tail.sort_by_key(|i| i.old);
         // A cluster runs to whatever followed it in the original.
@@ -416,6 +441,24 @@ impl Mkv {
             let at = c.old.unwrap_or(0);
             let next = ends.partition_point(|&e| e <= at);
             c.len = ends[next] - at;
+        }
+        if let Some((track, blocks)) = added {
+            let (mut extra, own) = added_blocks(&mut src, &s.cluster_offsets, self.info.as_ref().map_or(1_000_000, |i| i.timestamp_scale()), *track, blocks)?;
+            // A block too far from every cluster's start gets a cluster of its own, after the
+            // one it falls in.
+            for (after, bytes) in own.into_iter().rev() {
+                let at = tail.iter().position(|i| i.id == ebml::CLUSTER && i.old == Some(after)).map_or(tail.len(), |p| p + 1);
+                tail.insert(at, given(ebml::CLUSTER, None, bytes));
+            }
+            for c in tail.iter_mut().filter(|i| i.id == ebml::CLUSTER) {
+                let at = c.old.unwrap_or(0);
+                let Some(bytes) = extra.remove(&at) else { continue };
+                let head = read_at(&mut src, at, 12.min(c.len) as usize)?;
+                let width = ebml::header(&head, at)?.width();
+                // The cluster gets a new header, its size eight bytes wide, and the blocks at its end.
+                c.len = c.len - width + 4 + 8 + bytes.len() as u64;
+                c.source = Source::Cluster(at, Some(bytes));
+            }
         }
         items.extend(tail);
 
@@ -524,7 +567,7 @@ impl Mkv {
                     }
                     (Source::Cues(_), None) => {}
                     (Source::NewCues, _) => out.write_all(&new_cues(points, old_start, &moved)?)?,
-                    (Source::Cluster(from), _) => {
+                    (Source::Cluster(from, None), _) => {
                         let head =
                             cluster_head(&mut src, *from, from + i.len, from - old_start, at)?;
                         let done = head.as_ref().map_or(0, |h| h.len() as u64);
@@ -532,6 +575,47 @@ impl Mkv {
                             out.write_all(&h)?;
                         }
                         copy(&mut src, out, from + done, i.len - done)?;
+                    }
+                    (Source::Cluster(from, Some(extra)), _) => {
+                        // A header is at most 12 bytes, and a checksum after it 6.
+                        let first = read_at(&mut src, *from, (i.len - extra.len() as u64).min(18) as usize)?;
+                        let width = ebml::header(&first, *from)?.width();
+                        let old_len = i.len - 12 - extra.len() as u64 + width;
+                        let mut header = encode_id(ebml::CLUSTER);
+                        let Some(size) = ebml::encode_size(old_len - width + extra.len() as u64, 8) else {
+                            return refuse(Kind::TooLarge, "a cluster is too large");
+                        };
+                        header.extend(size);
+                        out.write_all(&header)?;
+                        let checksummed = ebml::header(&first[width as usize..], 0).is_ok_and(|h| h.id == ebml::CRC32);
+                        if checksummed {
+                            // The checksum covers the whole cluster, so it is read whole and summed again.
+                            if old_len > MAX_CLUSTER {
+                                return refuse(Kind::TooLarge, format!("the cluster at {from} is {old_len} bytes"));
+                            }
+                            let whole = match cluster_head(&mut src, *from, from + old_len, from - old_start, at)? {
+                                Some(h) if h.len() as u64 == old_len => h,
+                                _ => read_at(&mut src, *from, old_len as usize)?,
+                            };
+                            let mut body = whole[width as usize..].to_vec();
+                            body.extend(extra);
+                            let crc = children(&body, 0)?.first().map_or(0, |c| c.whole.len());
+                            let sum = crc32(&body[crc..]).to_le_bytes();
+                            body[crc - 4..crc].copy_from_slice(&sum);
+                            out.write_all(&body)?;
+                            at += i.len;
+                            continue;
+                        }
+                        let head = cluster_head(&mut src, *from, from + old_len, from - old_start, at)?;
+                        let done = match head {
+                            Some(h) => {
+                                out.write_all(&h[width as usize..])?;
+                                h.len() as u64
+                            }
+                            None => width,
+                        };
+                        copy(&mut src, out, from + done, old_len - done)?;
+                        out.write_all(extra)?;
                     }
                 }
                 at += i.len;
@@ -543,6 +627,92 @@ impl Mkv {
             other => other,
         })
     }
+}
+
+/// A block to add, for [`Mkv::reseat_adding_blocks`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewBlock {
+    pub start_ns: u64,
+    pub duration_ns: u64,
+    pub data: Vec<u8>,
+}
+
+const BLOCK_GROUP: u32 = 0xA0;
+const BLOCK: u32 = 0xA1;
+const BLOCK_DURATION: u32 = 0x9B;
+
+/// The `BlockGroup`s to add at the end of each cluster, by the cluster's old offset, and the
+/// clusters of their own for blocks too far from any cluster's start, each with the old offset
+/// of the cluster it goes after.
+#[allow(clippy::type_complexity)]
+fn added_blocks(
+    src: &mut File,
+    clusters: &[u64],
+    scale: u64,
+    track: u64,
+    blocks: &[NewBlock],
+) -> Result<(std::collections::HashMap<u64, Vec<u8>>, Vec<(u64, Vec<u8>)>)> {
+    let mut starts = Vec::with_capacity(clusters.len());
+    let file_len = src.metadata()?.len();
+    for &at in clusters {
+        let head = read_at(src, at, 64.min(file_len.saturating_sub(at)) as usize)?;
+        let h = ebml::header(&head, at)?;
+        if h.size.is_none() {
+            return refuse(Kind::Malformed, "a cluster of unknown size cannot take new blocks");
+        }
+        let mut pos = h.width() as usize;
+        let mut ts = None;
+        while pos < head.len() {
+            let Ok(c) = ebml::header(&head[pos..], at + pos as u64) else { break };
+            let (Some(size), start) = (c.size, pos + c.width() as usize) else { break };
+            let stop = start + size as usize;
+            match c.id {
+                ebml::CRC32 => {}
+                CLUSTER_PREV_SIZE => return refuse(Kind::Position, "a cluster records the previous one's size, which new blocks would change"),
+                CLUSTER_TIMESTAMP if stop <= head.len() => ts = ebml::read_uint(&head[start..stop]),
+                CLUSTER_POSITION | ebml::VOID => {}
+                _ => break,
+            }
+            pos = stop;
+        }
+        let Some(ts) = ts else { return refuse(Kind::Malformed, "a cluster has no timestamp in its first bytes") };
+        starts.push((ts, at));
+    }
+    if starts.is_empty() {
+        return refuse(Kind::Malformed, "the file has no clusters to add blocks to");
+    }
+    let mut out: std::collections::HashMap<u64, Vec<u8>> = std::collections::HashMap::new();
+    let mut own: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut track_vint = ebml::encode_size(track, ebml_width(track)).unwrap_or_default();
+    if track_vint.is_empty() {
+        return refuse(Kind::Malformed, "the track number is too large");
+    }
+    track_vint.truncate(8);
+    for b in blocks {
+        let tick = (b.start_ns + scale / 2) / scale;
+        // The last cluster starting at or before the block; the first one for a block before all.
+        let i = starts.partition_point(|(ts, _)| *ts <= tick).saturating_sub(1);
+        let (ts, at) = starts[i];
+        let rel = i16::try_from(tick as i128 - ts as i128).ok();
+        let group = |rel: i16| {
+            let mut block = track_vint.clone();
+            block.extend(rel.to_be_bytes());
+            block.push(0);
+            block.extend(&b.data);
+            let duration = (b.duration_ns + scale / 2) / scale;
+            element_min(BLOCK_GROUP, &[element_min(BLOCK, &block), element_min(BLOCK_DURATION, &encode_uint(duration))].concat())
+        };
+        match rel {
+            Some(rel) => out.entry(at).or_default().extend(group(rel)),
+            None => own.push((at, element_min(ebml::CLUSTER, &[element_min(CLUSTER_TIMESTAMP, &encode_uint(tick)), group(0)].concat()))),
+        }
+    }
+    Ok((out, own))
+}
+
+/// The fewest bytes a track number takes as an EBML vint.
+fn ebml_width(n: u64) -> u8 {
+    (1..=8u8).find(|w| n < (1u64 << (7 * u32::from(*w))) - 1).unwrap_or(8)
 }
 
 fn copy(src: &mut File, out: &mut File, from: u64, len: u64) -> Result<()> {
