@@ -208,3 +208,13 @@ fn an_mkv_tag_too_big_for_the_room_goes_through_a_copy() {
     assert_eq!(w, Written::Copied);
     assert_eq!(values(&p, System::Matroska, "DESCRIPTION"), [Value::Text(long)]);
 }
+
+#[test]
+fn removing_every_track_leaves_source_untouched() {
+    use frontload::tracks::{Changes, Error, change};
+    let p = temp("last.mp4");
+    roomy(&p, Brand::Mp4);
+    let before = std::fs::read(&p).unwrap();
+    assert!(matches!(change(&p, &Changes { order: Some(vec![]), ..Default::default() }), Err(Error::Unsupported(_))));
+    assert_eq!(before, std::fs::read(&p).unwrap());
+}

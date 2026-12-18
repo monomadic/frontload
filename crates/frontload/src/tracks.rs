@@ -42,6 +42,9 @@ pub struct Changes {
 pub fn change(path: &Path, changes: &Changes) -> Result<Written> {
     crate::inplace::recover(path).map_err(Error::InPlace)?;
     if let Some(order) = &changes.order {
+        if order.is_empty() {
+            return Err(Error::Unsupported("at least one track must remain".into()));
+        }
         let mut seen = order.clone();
         seen.sort_unstable();
         seen.dedup();

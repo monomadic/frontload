@@ -5,7 +5,7 @@
 - [x] Recover before parsing and planning mutations, including copy fallback. Test interrupted public edits.
 - [x] Bind journals to file identity and validate recovery bytes. Refuse same-length replacements.
 - [x] Apply verification exceptions before truncating diagnostics. Test more than 32 differences.
-- [ ] Reject removal of every track. Verify the source stays intact.
+- [x] Reject removal of every track. Verify the source stays intact.
 - [ ] Document logical removal and test that ordinary copies retain unreferenced samples.
 
 ## P1 — Reliable editing and network performance
