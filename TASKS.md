@@ -33,7 +33,8 @@
 ## P4 — [Switchblade and Abner migration](MIGRATION.md)
 
 - [x] F1. [Shared revision, fixture manifest and compatibility results](benchmarks/migration-f1.md) for both apps.
-- [ ] F2. Add bounded detailed inspection and indexes with timing provenance, cancellation and read-budget tests. Compare SSD and SMB results with Switchblade.
+- [x] F2. Matroska header and optional block inspection with separate declared and measured timing, cancellation and range budgets.
+- [ ] F2. Extend inspection to MP4/MOV, chapters, colour and packet indexes. Measure physical reads and compare end-to-end SSD and SMB results with Switchblade.
 - [ ] F3. Test combined metadata edits against Abner pipeline documents, targeted tags, rotation, chapters, reserve exhaustion and interrupted replacement. Close any gaps.
 - [ ] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
 - [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.

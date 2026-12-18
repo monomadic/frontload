@@ -47,8 +47,19 @@ pub fn measure(path: impl AsRef<Path>) -> Result<Timing> {
     let info = crate::load_info(&mut f, &found.elements, false)?;
     let scale = info.as_ref().map_or(1_000_000, |i| i.timestamp_scale());
     let tracks = crate::load_tracks(&mut f, &found.elements);
+    from_blocks(&mut f, file_len, found.first_cluster, scale, &tracks, true)
+}
+
+pub(crate) fn from_blocks(
+    f: &mut impl scan::Source,
+    file_len: u64,
+    first_cluster: Option<u64>,
+    scale: u64,
+    tracks: &[Track],
+    need_duration: bool,
+) -> Result<Timing> {
     let video = tracks.iter().find(|t| t.kind == TrackKind::Video);
-    let Some(first) = found.first_cluster else {
+    let Some(first) = first_cluster else {
         return Ok(Timing {
             duration: None,
             frame_rate: video.and_then(Track::frame_rate),
@@ -59,12 +70,19 @@ pub fn measure(path: impl AsRef<Path>) -> Result<Timing> {
         Some(v) => match v.frame_rate() {
             Some(r) => Some(r),
             None => {
-                let head = read_at(&mut f, first, HEAD_WINDOW.min(file_len - first) as usize)?;
+                let head = read_at(f, first, HEAD_WINDOW.min(file_len - first) as usize)?;
                 picture_spacing(&head, v.number).map(|ticks| 1e9 / (ticks * scale as f64))
             }
         },
         None => None,
     };
+
+    if !need_duration {
+        return Ok(Timing {
+            duration: None,
+            frame_rate,
+        });
+    }
 
     // What a block without a duration of its own lasts, in ticks; `None`
     // for a track that does not count towards the length.
@@ -87,7 +105,7 @@ pub fn measure(path: impl AsRef<Path>) -> Result<Timing> {
     let mut end = None;
     for window in TAIL_WINDOWS {
         let from = file_len.saturating_sub(window).max(first);
-        let tail = read_at(&mut f, from, (file_len - from) as usize)?;
+        let tail = read_at(f, from, (file_len - from) as usize)?;
         end = last_cluster_end(&tail, &lasts);
         if end.is_some() || from == first {
             break;

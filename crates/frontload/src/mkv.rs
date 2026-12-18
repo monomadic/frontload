@@ -18,6 +18,7 @@ pub mod copy;
 /// Edit tags, title and display rotation in place, and measure length and frame rate from the
 /// blocks, without touching the clusters: [`fastmkv`].
 pub use fastmkv as edit;
+pub use fastmkv::inspect::{inspect, Inspection, Limits, Usage};
 
 /// Bytes allowed for one cue point: CuePoint, CueTime and CueTrackPositions with an 8-byte
 /// cluster position come to 27; the rest is slack.

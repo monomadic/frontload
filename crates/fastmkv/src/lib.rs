@@ -16,6 +16,7 @@ mod edit;
 mod encode;
 pub mod error;
 pub mod info;
+pub mod inspect;
 pub mod model;
 pub mod plan;
 pub mod reseat;
@@ -78,7 +79,11 @@ pub struct Mkv {
     pub(crate) rotation_header: Option<Vec<u8>>,
 }
 
-fn load_info(f: &mut File, elements: &[Element], strict: bool) -> Result<Option<Info>> {
+fn load_info(
+    f: &mut impl scan::Source,
+    elements: &[Element],
+    strict: bool,
+) -> Result<Option<Info>> {
     let Some(e) = elements.iter().find(|e| e.id == ebml::INFO) else {
         return Ok(None);
     };
@@ -89,7 +94,7 @@ fn load_info(f: &mut File, elements: &[Element], strict: bool) -> Result<Option<
     }
 }
 
-fn load_tracks(f: &mut File, elements: &[Element]) -> Vec<Track> {
+fn load_tracks(f: &mut impl scan::Source, elements: &[Element]) -> Vec<Track> {
     let mut out = Vec::new();
     for e in elements.iter().filter(|e| e.id == ebml::TRACKS) {
         if let Ok(d) = scan::read_data(f, e) {
@@ -99,7 +104,7 @@ fn load_tracks(f: &mut File, elements: &[Element]) -> Vec<Track> {
     out
 }
 
-fn load_tags(f: &mut File, elements: &[Element], strict: bool) -> Result<Vec<TagsAt>> {
+fn load_tags(f: &mut impl scan::Source, elements: &[Element], strict: bool) -> Result<Vec<TagsAt>> {
     let mut out = Vec::new();
     for e in elements.iter().filter(|e| e.id == ebml::TAGS) {
         let parsed = scan::read_data(f, e).and_then(|d| model::parse_tags(&d, e.data_offset()));
@@ -239,17 +244,23 @@ impl Mkv {
 pub fn read(path: impl AsRef<Path>) -> Result<Metadata> {
     let mut f = File::open(path)?;
     let found = scan::locate(&mut f)?;
-    let tags = load_tags(&mut f, &found.elements, false)?;
-    let info = load_info(&mut f, &found.elements, false)?;
-    let tracks = load_tracks(&mut f, &found.elements);
-    Ok(Metadata {
+    Ok(metadata(&mut f, found)?.0)
+}
+
+fn metadata(f: &mut impl scan::Source, found: scan::Located) -> Result<(Metadata, u64)> {
+    let tags = load_tags(f, &found.elements, false)?;
+    let info = load_info(f, &found.elements, false)?;
+    let tracks = load_tracks(f, &found.elements);
+    let scale = info.as_ref().map_or(1_000_000, Info::timestamp_scale);
+    let meta = Metadata {
         doc_type: found.doc.doc_type,
         title: info.as_ref().and_then(|i| i.title()),
         duration: info.as_ref().and_then(Info::duration),
         tracks,
         tags,
         complete: found.complete,
-    })
+    };
+    Ok((meta, scale))
 }
 
 /// Run the preflight and load the tag tree for editing.
