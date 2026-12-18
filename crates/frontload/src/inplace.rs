@@ -234,7 +234,7 @@ fn reads_back(f: &File, patches: &[Patch]) -> Result<bool> {
     Ok(true)
 }
 
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),

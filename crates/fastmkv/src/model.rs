@@ -200,6 +200,11 @@ impl SimpleTag {
         matches!(self.language(), "und" | "")
     }
 
+    /// The element exactly as the file stored it; `None` for one an edit made or changed.
+    pub fn raw(&self) -> Option<&[u8]> {
+        self.original.as_deref()
+    }
+
     pub fn nested(&self) -> impl Iterator<Item = &SimpleTag> {
         self.children.iter().filter_map(|c| match c {
             SimpleChild::Nested(s) => Some(s),

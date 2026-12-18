@@ -1,0 +1,200 @@
+//! The tag layer: reading every system, editing in place when the change fits, and through a
+//! checked copy when it does not.
+
+use std::path::{Path, PathBuf};
+
+use frontload::media::isobmff::{AvcConfig, Mp4Writer};
+use frontload::mkv::{self, MuxOptions, TrackKind, TrackSpec};
+use frontload::mp4::{self, Brand, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use frontload::tags::{self, Change, Family, ImageFormat, Names, Scope, System, Value, Written};
+use frontload::verify::{Difference, verify};
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frontload-tags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
+fn rw(path: &Path) -> std::fs::File {
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).unwrap()
+}
+
+fn entry() -> SampleEntry {
+    SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48)
+}
+
+fn sample(i: u32) -> WriteSample<'static> {
+    static DATA: [u8; 64] = [7; 64];
+    WriteSample { data: &DATA, duration: 1, composition_offset: 0, is_sync: i.is_multiple_of(25) }
+}
+
+/// frontload's own MP4 or MOV: the moov in front with room after it.
+fn roomy(path: &Path, brand: Brand) {
+    let mut w = mp4::Writer::new(rw(path), WriterOptions::new(brand), mp4::Plan::new(100, 1)).unwrap();
+    let v = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+    for i in 0..100 {
+        w.write_sample(v, sample(i)).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+/// The moov after the media with no room, as most tools leave it.
+fn tight(path: &Path) {
+    let mut w = Mp4Writer::new(rw(path), WriterOptions::new(Brand::Mp4)).unwrap();
+    let v = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+    for i in 0..100 {
+        w.write_sample(v, sample(i)).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn mkv_file(path: &Path) {
+    let mut v = TrackSpec::new(TrackKind::Video, "V_UNCOMPRESSED");
+    v.default_duration_ns = Some(40_000_000);
+    v.video_size = Some((16, 16));
+    let mut w = mkv::Writer::new(rw(path), vec![v], MuxOptions::default(), mkv::Plan::new(4_000_000_000)).unwrap();
+    for i in 0..100u64 {
+        w.write_frame(0, (i * 40_000_000) as i64, i % 25 == 0, &[i as u8; 64], None).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn set(system: System, key: &str, value: Value) -> Change {
+    Change::Set { system, scope: Scope::File, key: key.into(), value }
+}
+
+fn text(system: System, key: &str, value: &str) -> Change {
+    set(system, key, Value::Text(value.into()))
+}
+
+/// The values under `key` in `system`, in file order.
+fn values(path: &Path, system: System, key: &str) -> Vec<Value> {
+    tags::read(path).unwrap().tags.into_iter().filter(|t| t.system == system && t.key == key).map(|t| t.value).collect()
+}
+
+/// Every difference between the files other than tags.
+fn beyond_tags(a: &Path, b: &Path) -> Vec<Difference> {
+    let tag = |p: &str| ["moov/udta", "moov/meta", "moov/trak/udta", "moov/trak/meta", "Tags"].iter().any(|k| p.starts_with(k));
+    verify(a, b).unwrap().differences.into_iter().filter(|d| !matches!(d, Difference::Missing(i) if tag(&i.path))).collect()
+}
+
+#[test]
+fn every_mp4_system_is_written_in_place_and_read_back() {
+    let p = temp("roomy.mp4");
+    roomy(&p, Brand::Mp4);
+    let before = temp("roomy-before.mp4");
+    std::fs::copy(&p, &before).unwrap();
+    let len = std::fs::metadata(&p).unwrap().len();
+
+    let changes = [
+        text(System::Ilst, "©nam", "An ilst title"),
+        text(System::Ilst, "----:com.example:mood", "calm"),
+        set(System::Ilst, "tmpo", Value::Integer(120)),
+        set(System::Ilst, "covr", Value::Image { format: ImageFormat::Png, data: vec![0x89, b'P', b'N', b'G'] }),
+        text(System::Mdta, "com.apple.quicktime.title", "An mdta title"),
+        text(System::Mdta, "com.example.free form", "anything"),
+        text(System::Udta, "©nam", "A udta title"),
+        set(System::Mdta, "com.example.rating", Value::Float(4.5)),
+    ];
+    assert!(matches!(tags::write(&p, &changes).unwrap(), Written::InPlace(_)));
+    assert_eq!(std::fs::metadata(&p).unwrap().len(), len);
+    assert_eq!(values(&p, System::Ilst, "©nam"), [Value::Text("An ilst title".into())]);
+    assert_eq!(values(&p, System::Ilst, "----:com.example:mood"), [Value::Text("calm".into())]);
+    assert_eq!(values(&p, System::Ilst, "tmpo"), [Value::Integer(120)]);
+    assert!(matches!(&values(&p, System::Ilst, "covr")[..], [Value::Image { format: ImageFormat::Png, .. }]));
+    assert_eq!(values(&p, System::Mdta, "com.example.free form"), [Value::Text("anything".into())]);
+    assert_eq!(values(&p, System::Mdta, "com.example.rating"), [Value::Float(4.5)]);
+    let udta = tags::read(&p).unwrap().tags.into_iter().find(|t| t.system == System::Udta).unwrap();
+    assert_eq!((udta.value, udta.language.as_deref()), (Value::Text("A udta title".into()), Some("und")));
+    assert!(frontload::check(&p).unwrap().ok());
+    assert!(beyond_tags(&before, &p).is_empty());
+
+    // Setting replaces in place of the first; removing an mdta key renumbers the rest.
+    tags::write(
+        &p,
+        &[
+            text(System::Mdta, "com.apple.quicktime.title", "Second"),
+            Change::Remove { system: System::Mdta, scope: Scope::File, key: "com.example.free form".into() },
+        ],
+    )
+    .unwrap();
+    let mdta: Vec<_> = tags::read(&p).unwrap().tags.into_iter().filter(|t| t.system == System::Mdta).map(|t| (t.key, t.value)).collect();
+    assert_eq!(mdta, [("com.apple.quicktime.title".into(), Value::Text("Second".into())), ("com.example.rating".into(), Value::Float(4.5))]);
+}
+
+#[test]
+fn a_change_too_big_for_the_room_goes_through_a_copy() {
+    let p = temp("tight.mp4");
+    tight(&p);
+    let before = temp("tight-before.mp4");
+    std::fs::copy(&p, &before).unwrap();
+    assert!(!frontload::check(&p).unwrap().ok());
+    assert_eq!(tags::write(&p, &[text(System::Ilst, "©nam", "Moved")]).unwrap(), Written::Copied);
+    assert_eq!(values(&p, System::Ilst, "©nam"), [Value::Text("Moved".into())]);
+    // The copy put the moov in front with room, so the next change fits.
+    assert!(frontload::check(&p).unwrap().ok(), "{:?}", frontload::check(&p).unwrap().findings);
+    assert!(beyond_tags(&before, &p).is_empty());
+    assert!(matches!(tags::write(&p, &[text(System::Ilst, "©nam", "Fits")]).unwrap(), Written::InPlace(_)));
+    assert!(!p.with_file_name(".tight.mp4.frontload-copy").exists());
+}
+
+#[test]
+fn a_common_name_updates_every_system_that_holds_it() {
+    let p = temp("common.mov");
+    roomy(&p, Brand::Mov);
+    let names = Names::default();
+    // None holds a title yet, so it goes to mdta.
+    tags::set_common(&p, &names, "title", "First").unwrap();
+    let t = tags::read(&p).unwrap();
+    assert_eq!(t.family, Family::QuickTime);
+    assert_eq!(t.get_common(&names, "title").map(|t| (t.system, t.key.as_str())), Some((System::Mdta, "com.apple.quicktime.title")));
+    // Once udta has one too, both change.
+    tags::write(&p, &[text(System::Udta, "©nam", "Old")]).unwrap();
+    tags::set_common(&p, &names, "Title", "Both").unwrap();
+    assert_eq!(values(&p, System::Mdta, "com.apple.quicktime.title"), [Value::Text("Both".into())]);
+    assert_eq!(values(&p, System::Udta, "©nam"), [Value::Text("Both".into())]);
+}
+
+#[test]
+fn track_tags_and_refusals() {
+    let p = temp("track.mp4");
+    roomy(&p, Brand::Mp4);
+    let c = Change::Set { system: System::Udta, scope: Scope::Track(1), key: "©nam".into(), value: Value::Text("Track one".into()) };
+    tags::write(&p, &[c]).unwrap();
+    let t = tags::read(&p).unwrap().tags;
+    assert!(t.iter().any(|t| t.scope == Scope::Track(1) && t.value == Value::Text("Track one".into())));
+
+    let before = std::fs::read(&p).unwrap();
+    for bad in [
+        text(System::Ilst, "title", "not four characters"),
+        text(System::Xmp, "XMP", "<x/>"),
+        text(System::Matroska, "TITLE", "wrong container"),
+        Change::Set { system: System::Udta, scope: Scope::Track(9), key: "©nam".into(), value: Value::Text("no such track".into()) },
+    ] {
+        assert!(matches!(tags::write(&p, &[bad]), Err(tags::Error::Unsupported(_))));
+    }
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+}
+
+#[test]
+fn matroska_tags_are_read_and_written() {
+    let p = temp("tags.mkv");
+    mkv_file(&p);
+    let names = Names::default();
+    assert!(matches!(tags::set_common(&p, &names, "artist", "Someone").unwrap(), Written::InPlace(_)));
+    assert_eq!(values(&p, System::Matroska, "ARTIST"), [Value::Text("Someone".into())]);
+    let t = tags::read(&p).unwrap();
+    let artist = t.get_common(&names, "artist").unwrap();
+    assert!(!artist.raw.is_empty() && artist.scope == Scope::File);
+
+    // Bigger than the room: copied, with everything else kept.
+    let before = temp("tags-before.mkv");
+    std::fs::copy(&p, &before).unwrap();
+    let long = "x".repeat(40_000);
+    assert_eq!(tags::write(&p, &[text(System::Matroska, "COMMENT", &long)]).unwrap(), Written::Copied);
+    assert_eq!(values(&p, System::Matroska, "COMMENT"), [Value::Text(long)]);
+    assert!(beyond_tags(&before, &p).is_empty());
+    assert!(matches!(tags::write(&p, &[text(System::Ilst, "©nam", "x")]), Err(tags::Error::Unsupported(_))));
+}

@@ -12,6 +12,7 @@ let diff = frontload::verify::verify(source, copy)?;   // did the copy keep ever
 frontload::mkv::write_plan(&edit_plan)?;              // a tag edit that survives a power cut
 frontload::mp4::copy::copy(src, dst, Default::default())?; // lossless copy, moov in front
 frontload::mkv::copy::copy(src, dst, Default::default())?; // lossless copy, Cues in front
+frontload::tags::set_common(path, &Names::default(), "title", "A title")?; // every tag system
 ```
 
 `frontload::inplace` makes small edits safe. On APFS it clones the file, edits the clone and
@@ -27,7 +28,13 @@ Each copy is checked with `verify` before it is kept.
 `frontload::mkv::copy` does the same for MKV and WebM: clusters are carried byte for byte, the
 `Cues` and tags move in front of them with spare room after, and a file without `Cues` gets them,
 one for the first video keyframe in each cluster. Files with an unknown Segment size or a
-Segment cut short are refused; those are repairs. Every write recovers first, and `check`
+Segment cut short are refused; those are repairs.
+
+`frontload::tags` reads every tag system (Matroska SimpleTag, QuickTime `mdta`, iTunes `ilst`,
+QuickTime `udta` text, XMP and ID3) into one list, each tag with the bytes it was stored as, and
+writes `mdta`, `ilst`, `udta` and Matroska tags. A change that fits the spare room is written
+in place; one that does not goes through a checked copy that replaces the file. `Names` maps
+common names such as `title` to each system's keys. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long

@@ -312,6 +312,15 @@ fn has_iloc(meta: &[u8]) -> Result<bool> {
 /// Copy the MP4 or MOV file at `src` to `dst`, which must not exist, with the `moov` at the
 /// front and `opts.room` bytes of spare room after it. The source is only read.
 pub fn copy(src: &Path, dst: &Path, opts: Options) -> Result<Report> {
+    copy_edited(src, dst, opts, None, &|_| false)
+}
+
+/// A change to the `moov`'s body made on the way through a copy: the body in, the new body out.
+pub(crate) type MoovEdit<'a> = &'a dyn Fn(&[u8]) -> Result<Vec<u8>>;
+
+/// [`copy`], with the `moov`'s body changed by `edit` first. A box missing from the copy is a
+/// loss unless `changed` names its path.
+pub(crate) fn copy_edited(src: &Path, dst: &Path, opts: Options, edit: Option<MoovEdit<'_>>, changed: &dyn Fn(&str) -> bool) -> Result<Report> {
     let mut f = File::open(src)?;
     let tops = top_level(&mut f)?;
     for t in &tops {
@@ -329,7 +338,15 @@ pub fn copy(src: &Path, dst: &Path, opts: Options) -> Result<Report> {
     }
     let raw = read_at(&mut f, moov.offset, moov.size)?;
     let (_, hl, _) = header(&raw, moov.size)?;
-    let mut tree = parse_children(&raw[hl..])?;
+    let edited;
+    let body = match edit {
+        Some(edit) => {
+            edited = edit(&raw[hl..])?;
+            &edited[..]
+        }
+        None => &raw[hl..],
+    };
+    let mut tree = parse_children(body)?;
 
     let fragmented = tops.iter().any(|t| &t.kind == b"moof");
     let dropped_kinds: &[&[u8; 4]] = if fragmented { &[b"moof", b"mfra", b"sidx", b"styp"] } else { &[] };
@@ -399,6 +416,7 @@ pub fn copy(src: &Path, dst: &Path, opts: Options) -> Result<Report> {
     let kept = written.and_then(|()| {
         let c = verify(src, dst).map_err(|e| Error::Malformed(e.to_string()))?;
         let c = if fragmented { allow_rebuilt(c) } else { c };
+        let c = allow(c, changed);
         if c.lossless() { Ok(()) } else { Err(Error::NotLossless(Box::new(c))) }
     });
     if let Err(e) = kept {
@@ -434,6 +452,13 @@ fn write_copy(src: &mut File, out: File, ftyp: Option<&Top>, moov: &[u8], room: 
 
 /// What a defragmented copy rebuilds or leaves out by design, taken off the list of losses:
 /// the fragments, and the tables and durations that now describe their samples.
+fn allow(mut c: Comparison, changed: &dyn Fn(&str) -> bool) -> Comparison {
+    let before = c.differences.len();
+    c.differences.retain(|d| !matches!(d, crate::verify::Difference::Missing(i) if changed(&i.path)));
+    c.total -= before - c.differences.len();
+    c
+}
+
 fn allow_rebuilt(mut c: Comparison) -> Comparison {
     const REBUILT: &[&str] = &["/elst", "/stts", "/ctts", "/stss", "/stsz", "/stz2", "/stsc", "/sbgp", "/sdtp", "/mvhd", "/tkhd", "/mdhd", "/mehd"];
     let gone = |p: &str| {
