@@ -21,7 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::verify::{Comparison, verify};
+use crate::verify::{Comparison, verify_except};
 
 /// Options for [`copy`].
 #[derive(Clone, Copy, Debug)]
@@ -414,9 +414,7 @@ pub(crate) fn copy_edited(src: &Path, dst: &Path, opts: Options, edit: Option<Mo
     let out = OpenOptions::new().write(true).create_new(true).open(dst)?;
     let written = write_copy(&mut f, out, ftyp, &moov_bytes, room, &carried);
     let kept = written.and_then(|()| {
-        let c = verify(src, dst).map_err(|e| Error::Malformed(e.to_string()))?;
-        let c = if fragmented { allow_rebuilt(c) } else { c };
-        let c = allow(c, changed);
+        let c = verify_except(src, dst, &|path| changed(path) || (fragmented && rebuilt(path))).map_err(|e| Error::Malformed(e.to_string()))?;
         if c.lossless() { Ok(()) } else { Err(Error::NotLossless(Box::new(c))) }
     });
     if let Err(e) = kept {
@@ -452,23 +450,10 @@ fn write_copy(src: &mut File, out: File, ftyp: Option<&Top>, moov: &[u8], room: 
 
 /// What a defragmented copy rebuilds or leaves out by design, taken off the list of losses:
 /// the fragments, and the tables and durations that now describe their samples.
-fn allow(mut c: Comparison, changed: &dyn Fn(&str) -> bool) -> Comparison {
-    let before = c.differences.len();
-    c.differences.retain(|d| !matches!(d, crate::verify::Difference::Missing(i) if changed(&i.path)));
-    c.total -= before - c.differences.len();
-    c
-}
-
-fn allow_rebuilt(mut c: Comparison) -> Comparison {
+fn rebuilt(p: &str) -> bool {
     const REBUILT: &[&str] = &["/elst", "/stts", "/ctts", "/stss", "/stsz", "/stz2", "/stsc", "/sbgp", "/sdtp", "/mvhd", "/tkhd", "/mdhd", "/mehd"];
-    let gone = |p: &str| {
-        ["moof", "mfra", "sidx", "styp", "moov/mvex"].iter().any(|k| p == *k || p.starts_with(&format!("{k}/")))
-            || REBUILT.iter().any(|r| p.ends_with(r))
-    };
-    let before = c.differences.len();
-    c.differences.retain(|d| !matches!(d, crate::verify::Difference::Missing(i) if gone(&i.path)));
-    c.total -= before - c.differences.len();
-    c
+
+    ["moof", "mfra", "sidx", "styp", "moov/mvex"].iter().any(|k| p == *k || p.starts_with(&format!("{k}/"))) || REBUILT.iter().any(|r| p.ends_with(r))
 }
 
 fn put_box(kind: &[u8; 4], body: &[u8]) -> Node {

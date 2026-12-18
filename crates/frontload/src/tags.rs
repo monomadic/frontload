@@ -365,10 +365,8 @@ fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
         Err(crate::mkv::Planned::NeedsCopy) => {
             replace_with_copy(path, |tmp| {
                 mkv.reseat(tmp, fastmkv::Padding::default()).map_err(|e| e.to_string())?;
-                let c = crate::verify::verify(path, tmp).map_err(|e| e.to_string())?;
-                let lost: Vec<_> =
-                    c.differences.iter().filter(|d| !matches!(d, crate::verify::Difference::Missing(i) if i.path.starts_with("Tags"))).collect();
-                if lost.is_empty() { Ok(()) } else { Err(format!("the copy lost {lost:?}")) }
+                let c = crate::verify::verify_except(path, tmp, &|p| p == "Tags" || p.starts_with("Tags/")).map_err(|e| e.to_string())?;
+                if c.lossless() { Ok(()) } else { Err(format!("the copy lost {:?}", c.differences)) }
             })?;
             Ok(Written::Copied)
         }

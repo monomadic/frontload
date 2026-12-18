@@ -246,10 +246,8 @@ fn write_mkv(path: &Path, chapters: &Chapters) -> Result<Written> {
                 let mut copy = fastmkv::open(tmp).map_err(|e| e.to_string())?;
                 copy.set_chapters(body).map_err(|e| e.to_string())?;
                 copy.plan().and_then(|p| p.apply()).map_err(|e| e.to_string())?;
-                let c = crate::verify::verify(path, tmp).map_err(|e| e.to_string())?;
-                let lost: Vec<_> =
-                    c.differences.iter().filter(|d| !matches!(d, crate::verify::Difference::Missing(i) if i.path.starts_with("Chapters"))).collect();
-                if lost.is_empty() { Ok(()) } else { Err(format!("the copy lost {lost:?}")) }
+                let c = crate::verify::verify_except(path, tmp, &|p| p == "Chapters" || p.starts_with("Chapters/")).map_err(|e| e.to_string())?;
+                if c.lossless() { Ok(()) } else { Err(format!("the copy lost {:?}", c.differences)) }
             })?;
             Ok(Written::Copied)
         }

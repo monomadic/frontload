@@ -140,6 +140,10 @@ fn hash(bytes: &[u8]) -> u64 {
 
 /// Compare `copy` with `source`, the file it was made from.
 pub fn verify(source: &Path, copy: &Path) -> Result<Comparison, Error> {
+    verify_except(source, copy, &|_| false)
+}
+
+pub(crate) fn verify_except(source: &Path, copy: &Path, expected: &dyn Fn(&str) -> bool) -> Result<Comparison, Error> {
     let mut c = Comparison::default();
     let theirs = packets(source)?;
     match packets(copy) {
@@ -151,12 +155,29 @@ pub fn verify(source: &Path, copy: &Path) -> Result<Comparison, Error> {
         && a.0 == b.0
     {
         let (missing, added) = diff(&a.1, &b.1);
-        for m in missing {
-            c.push(Difference::Missing(m));
-        }
+        record_missing(&mut c, missing, expected);
         c.added = added;
     }
     Ok(c)
+}
+
+fn record_missing(c: &mut Comparison, missing: Vec<Item>, expected: &dyn Fn(&str) -> bool) {
+    for m in missing {
+        if !expected(&m.path) {
+            c.push(Difference::Missing(m));
+        }
+    }
+}
+
+#[test]
+fn expected_edits_do_not_hide_later_losses() {
+    let mut c = Comparison::default();
+    let edits = vec![Item { path: "Tags".into(), hash: 0 }; LISTED + 1];
+    record_missing(&mut c, edits, &|p| p == "Tags");
+    assert!(c.lossless());
+    record_missing(&mut c, vec![Item { path: "Tracks".into(), hash: 1 }], &|p| p == "Tags");
+    assert_eq!(c.total, 1);
+    assert!(matches!(&c.differences[..],[Difference::Missing(i)] if i.path=="Tracks"));
 }
 
 fn compare_packets(a: &[Track], b: &[Track], c: &mut Comparison) {
