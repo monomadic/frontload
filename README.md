@@ -72,6 +72,15 @@ reports a journal left behind.
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
 the file will be (`Plan`) so the reserve fits.
 
+## Probe I/O
+
+Run `cargo test -p frontload --test policy probe_read_budget -- --nocapture` to compare
+logical reads for a probe and a full open on the same MKV and MP4 fixtures.
+`probe::Measured` counts successful read calls, total bytes including repeated ranges,
+and the highest exclusive end offset. The 4 KiB budget applies to the test fixtures.
+Larger headers, fragment indexes and missing durations may require additional reads.
+These counts do not predict physical network requests or elapsed time.
+
 ## Layout
 
 | Path | What |

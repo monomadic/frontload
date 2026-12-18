@@ -156,6 +156,48 @@ fn mp4_front(src: &impl ByteSource, prefix: &[u8]) -> Option<Info> {
     None
 }
 
+/// Successful source reads, including repeated reads of the same range.
+/// These are logical I/O requests. Filesystem caching can change physical I/O.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReadStats {
+    pub calls: u64,
+    pub bytes: u64,
+    /// Exclusive end of the highest range read.
+    pub end: u64,
+}
+
+/// Wrap a byte source to measure a probe or a full demuxer open.
+pub struct Measured<S> {
+    source: S,
+    stats: std::cell::Cell<ReadStats>,
+}
+
+impl<S> Measured<S> {
+    pub fn new(source: S) -> Self {
+        Self { source, stats: Default::default() }
+    }
+    pub fn stats(&self) -> ReadStats {
+        self.stats.get()
+    }
+}
+
+impl<S: ByteSource> ByteSource for Measured<S> {
+    fn len(&self) -> u64 {
+        self.source.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.source.read_at(offset, buf)?;
+        let old = self.stats.get();
+        let n = buf.len() as u64;
+        self.stats.set(ReadStats {
+            calls: old.calls.saturating_add(1),
+            bytes: old.bytes.saturating_add(n),
+            end: old.end.max(offset.saturating_add(n)),
+        });
+        Ok(())
+    }
+}
+
 /// Probe a random-access source. Unusual layouts and missing durations use the demuxer.
 pub fn probe_source(file: &impl ByteSource) -> Result<Info, Error> {
     let mut buf = [0; 4096];

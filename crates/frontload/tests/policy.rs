@@ -168,3 +168,42 @@ fn front_probe_needs_only_first_page() {
         assert_eq!(frontload::probe::probe_source(&src).unwrap().duration_ns, Some(10_000_000_000));
     }
 }
+
+#[test]
+fn probe_read_budget() {
+    use frontload::probe::{Measured, ReadStats, probe_source};
+    let p = temp("budget");
+    for mkv in [true, false] {
+        if mkv {
+            write_mkv(&p, 250, 10_000_000_000);
+        } else {
+            write_mp4(&p, 250, 250, Brand::Mp4);
+        }
+        let src = Measured::new(std::fs::File::open(&p).unwrap());
+        let info = probe_source(&src).unwrap();
+        let full = Measured::new(std::fs::File::open(&p).unwrap());
+        if mkv {
+            assert_eq!(mkv::open(&full).unwrap().duration_ns(), info.duration_ns);
+        } else {
+            let movie = mp4::open(&full).unwrap();
+            assert_eq!(Some(movie.duration * 1_000_000_000 / u64::from(movie.timescale)), info.duration_ns);
+        }
+        println!("{:?} probe {:?}, full {:?}", info.container, src.stats(), full.stats());
+        assert_eq!(src.stats(), ReadStats { calls: 1, bytes: 4096, end: 4096 });
+        assert!(full.stats().end > src.stats().end);
+    }
+}
+
+#[test]
+fn read_stats_count_repeated_reads_and_exclude_errors() {
+    use frontload::{
+        media::ByteSource,
+        probe::{Measured, ReadStats},
+    };
+    let s = Measured::new(vec![0; 32]);
+    s.read_at(20, &mut [0; 4]).unwrap();
+    s.read_at(0, &mut [0; 8]).unwrap();
+    s.read_at(0, &mut [0; 8]).unwrap();
+    assert!(s.read_at(31, &mut [0; 2]).is_err());
+    assert_eq!(s.stats(), ReadStats { calls: 3, bytes: 20, end: 24 });
+}

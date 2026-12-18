@@ -14,7 +14,7 @@
 - [x] Make probing lightweight with fallback for missing duration. Test read boundaries.
 - [x] Centralize transaction staging, unique temporary paths, cleanup, synchronization and replacement. Test collisions and failure paths.
 - [x] Validate edited structure independently of layout before publication. Test invalid edits and rollback.
-- [ ] Instrument read calls, byte counts and offsets. Establish repeatable performance regression checks.
+- [x] Instrument read calls, byte counts and offsets. Establish repeatable performance regression checks.
 
 ## P2 — Architecture and coverage
 
