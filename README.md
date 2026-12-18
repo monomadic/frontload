@@ -66,7 +66,11 @@ audio packet keeps its bytes, and the conversion checks it. Codec configuration,
 track names, text tags, the flat chapter list and text subtitles are translated. What the target
 cannot hold goes to sidecars named after the new file: a track of its own (`film.2.fre.mka`,
 `film.4.eng.sup`), the original subtitles when translating lost styling (`film.3.ger.ass`), and
-attachments, chapter editions and targeted tags in `film.extra.mkv`. The repaired file is written in the policy layout and its packets checked. Every write recovers first, and `check`
+attachments, chapter editions and targeted tags in `film.extra.mkv`. The new file gets a short manifest tag naming
+its sidecars; converting it back reads them, so a file converted there and back has its tracks
+in their places with their ids, its original subtitles, attachments, chapters and tags again.
+Rotation, cover art (an MKV `cover.jpg` attachment), and E-AC-3 7.1 (dependent substreams) are
+translated too. The repaired file is written in the policy layout and its packets checked. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long

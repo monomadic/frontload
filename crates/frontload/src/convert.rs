@@ -15,6 +15,12 @@
 //!   byte for byte.
 //!
 //! The [`Report`] lists every track and what happened to it, and every sidecar written.
+//!
+//! When it leaves sidecars, the conversion also writes a short manifest tag into the new file
+//! (`com.frontload.convert` or `FRONTLOAD_CONVERT`) naming them and where each track came from.
+//! Converting that file back reads the manifest and the sidecars beside it, and puts back the
+//! tracks, the original subtitles, the attachments, chapters and tags, the track order and the
+//! Matroska track ids, so a file converted there and back holds what it started with.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
@@ -28,6 +34,9 @@ use craft_media::matroska::{self, Codec, MkvFile, MkvWriter, MuxOptions, TrackKi
 
 use crate::subtitles::{self, Format};
 use crate::tags::{self, Change, Names, Scope, System, Value};
+
+mod restore;
+use restore::Manifest;
 
 /// The container to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,32 +305,80 @@ fn dac3(frame: &[u8]) -> Option<Vec<u8>> {
 /// The `dec3` payload for an E-AC-3 stream of one independent substream, from its first packet.
 /// `None` for a packet with dependent substreams, whose channel locations this does not read.
 fn dec3(packet: &[u8]) -> Option<Vec<u8>> {
-    if packet.get(..2)? != [0x0B, 0x77] {
+    // ETSI TS 102 366 annex E: a packet is one or more syncframes, each an independent substream
+    // (stream type 0 or 2) or a dependent one (type 1) adding channels to the independent one
+    // before it. The `dec3` box lists the independent substreams and, for each, how many
+    // dependent ones follow and which channel locations they add (`chan_loc`, F.6).
+    struct Ind {
+        fscod: u32,
+        bsid: u32,
+        acmod: u32,
+        lfeon: u32,
+        deps: u32,
+        chan_loc: u32,
+    }
+    let mut subs: Vec<Ind> = Vec::new();
+    let mut at = 0;
+    let mut rate = 0u64;
+    let mut blocks = 6u64;
+    while at < packet.len() {
+        let frame = packet.get(at..)?;
+        if frame.get(..2)? != [0x0B, 0x77] {
+            return None;
+        }
+        let mut r = Reader { b: frame, n: 16 };
+        let strmtyp = r.get(2)?;
+        let _substreamid = r.get(3)?;
+        let frmsiz = r.get(11)?;
+        let fscod = r.get(2)?;
+        if fscod == 3 {
+            let fscod2 = r.get(2)?;
+            rate = [24000, 22050, 16000].get(fscod2 as usize).copied()?;
+            blocks = 6;
+        } else {
+            let numblkscod = r.get(2)?;
+            rate = [48000, 44100, 32000][fscod as usize];
+            blocks = [1, 2, 3, 6][numblkscod as usize];
+        }
+        let acmod = r.get(3)?;
+        let lfeon = r.get(1)?;
+        let bsid = r.get(5)?;
+        let bytes = (frmsiz as usize + 1) * 2;
+        if strmtyp == 1 {
+            let ind = subs.last_mut()?;
+            ind.deps += 1;
+            // dialnorm, compre/compr, and the second set for 1+1 audio
+            for _ in 0..if acmod == 0 { 2 } else { 1 } {
+                r.get(5)?;
+                if r.get(1)? == 1 {
+                    r.get(8)?;
+                }
+            }
+            if r.get(1)? == 1 {
+                // chanmap, most significant bit first: 0 L, 1 C, 2 R, 3 Ls, 4 Rs, 5 Lc/Rc,
+                // 6 Lrs/Rrs, 7 Cs, 8 Ts, 9 Lsd/Rsd, 10 Lw/Rw, 11 Lvh/Rvh, 12 Cvh, 13 reserved,
+                // 14 LFE2, 15 LFE. chan_loc bits 0 to 7 are chanmap 5 to 12, and bit 8 is LFE2.
+                let map = r.get(16)?;
+                let bit = |p: u32| (map >> (15 - p)) & 1;
+                ind.chan_loc |= (5..=12).map(|p| bit(p) << (p - 5)).sum::<u32>() | (bit(14) << 8);
+            }
+        } else {
+            subs.push(Ind { fscod, bsid, acmod, lfeon, deps: 0, chan_loc: 0 });
+        }
+        at += bytes;
+    }
+    if subs.is_empty() || subs.len() > 8 || at != packet.len() {
         return None;
     }
-    let mut r = Reader { b: packet, n: 16 };
-    let _strmtyp = r.get(2)?;
-    let _substream = r.get(3)?;
-    let frmsiz = r.get(11)?;
-    let fscod = r.get(2)?;
-    let (rate, blocks) = if fscod == 3 {
-        let fscod2 = r.get(2)?;
-        ([24000, 22050, 16000].get(fscod2 as usize).copied()?, 6)
-    } else {
-        let numblkscod = r.get(2)?;
-        ([48000, 44100, 32000][fscod as usize], [1, 2, 3, 6][numblkscod as usize])
-    };
-    let acmod = r.get(3)?;
-    let lfeon = r.get(1)?;
-    let bsid = r.get(5)?;
-    let bytes = (frmsiz as usize + 1) * 2;
-    if packet.len() > bytes {
-        return None;
-    }
-    let data_rate = (bytes as u64 * 8 * rate / (256 * blocks) / 1000) as u32;
+    let data_rate = (packet.len() as u64 * 8 * rate / (256 * blocks) / 1000) as u32;
     let mut w = Bits::default();
-    for (v, n) in [(data_rate, 13), (0, 3), (fscod, 2), (bsid, 5), (0, 1), (0, 1), (0, 3), (acmod, 3), (lfeon, 1), (0, 3), (0, 4), (0, 1)] {
-        w.put(v, n);
+    w.put(data_rate, 13);
+    w.put(subs.len() as u32 - 1, 3);
+    for s in &subs {
+        for (v, n) in [(s.fscod, 2), (s.bsid, 5), (0, 1), (0, 1), (0, 3), (s.acmod, 3), (s.lfeon, 1), (0, 3), (s.deps.min(15), 4)] {
+            w.put(v, n);
+        }
+        if s.deps > 0 { w.put(s.chan_loc, 9) } else { w.put(0, 1) }
     }
     Some(w.out)
 }
@@ -631,6 +688,13 @@ fn mkv_to_mp4(src: &Path, dst: &Path, mov: bool, opts: &Options) -> Result<Repor
             let hidden = (-timing.first_pts).max(0);
             cfg.edits.push(Edit { segment_duration: to_movie(timing.shown - hidden).max(1), media_time, media_rate: 0x1_0000 });
         }
+        if let Some(v) = &t.video {
+            match v.display_rotation() {
+                Some(0) => {}
+                Some(q) => cfg.matrix = Some(TrackConfig::rotation(q, v.pixel_width, v.pixel_height)),
+                None => report.notes.push(format!("track {i} has a projection or pose that is not a quarter turn, which is not translated")),
+            }
+        }
         if t.forced {
             report.notes.push(format!("track {i} is forced, which MP4 cannot say"));
         }
@@ -641,63 +705,213 @@ fn mkv_to_mp4(src: &Path, dst: &Path, mov: bool, opts: &Options) -> Result<Repor
         return Err(Error::Unsupported("no track of the source can go into MP4".into()));
     }
 
-    // Write the media, interleaved in half-second runs, to a file beside the destination, then
-    // copy it into the policy layout.
+    // Converting back: the manifest an earlier conversion left, and the MP4 sidecars it names.
+    let found = tags::read(src).map_err(|e| Error::Read(e.into()))?;
+    let back = restore::find(&found);
+    let sides = match &back {
+        Some(m) => restore::mp4_sidecars(src, m, &mut report.notes)?,
+        None => Vec::new(),
+    };
+    // The tracks in the original's order, when converting back; as they are, otherwise.
+    let mut slots: Vec<(Option<usize>, Slot)> =
+        planned.iter().enumerate().map(|(k, p)| (back.as_ref().and_then(|m| m.original(p.source)), Slot::Moved(k))).collect();
+    slots.extend(sides.iter().enumerate().map(|(j, s)| (Some(s.orig), Slot::Side(j))));
+    if back.is_some() {
+        slots.sort_by_key(|(o, _)| o.unwrap_or(usize::MAX));
+    }
+    let mut configs: Vec<TrackConfig> = slots
+        .iter()
+        .map(|(_, slot)| match *slot {
+            Slot::Moved(k) => planned[k].cfg.clone(),
+            Slot::Side(j) => {
+                let s = &sides[j];
+                let t = &s.mp4.tracks[0];
+                let mut cfg = TrackConfig::new(t.entries[0].clone(), t.timescale);
+                cfg.language = iso639(&t.language);
+                cfg.name = t.name.clone();
+                cfg.edits = t.edits.clone();
+                for e in &mut cfg.edits {
+                    e.segment_duration = (u128::from(e.segment_duration) * u128::from(movie_ts) / u128::from(s.mp4.timescale.max(1))) as u64;
+                }
+                if t.matrix != [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000] {
+                    cfg.matrix = Some(t.matrix);
+                }
+                cfg
+            }
+        })
+        .collect();
+    // Track references the original had (a timecode track, metadata describing the video).
+    if let Some(m) = &back {
+        let pos = |orig: usize| slots.iter().position(|(o, _)| *o == Some(orig));
+        for (from, kind, to) in &m.refs {
+            let Some(at) = pos(*from) else { continue };
+            let ids: Vec<u32> = to.iter().filter_map(|&o| pos(o)).map(|p| p as u32 + 1).collect();
+            if !ids.is_empty() {
+                configs[at].references.push((*kind, ids));
+            }
+        }
+    }
+    for s in &sides {
+        report.notes.push(format!("the original's track {} came back from {}", s.orig, restore::file_name(&s.path)));
+    }
+
+    write_mp4_media(src, dst, mov, movie_ts, &mkv, &f, &planned, &sides, &slots, configs, &mut cleanup)?;
+
+    let subs = mkv_subtitles_to_mp4(src, dst, &mkv, &f, &subtitle_tracks, opts, &mut report, &mut cleanup)?;
+    let timecode_back = sides.iter().any(|s| s.mp4.tracks[0].kind == isobmff::TrackKind::Timecode);
+    let leftover = mkv_metadata_to_mp4(src, dst, &found, mkv.info.title.as_deref(), timecode_back, &mut report)?;
+    let from_attachments = attachment_tags(&mkv, &f)?;
+    if !from_attachments.is_empty() {
+        report.tags_translated += from_attachments.len();
+        tags::write(dst, &from_attachments).map_err(|e| Error::Write(e.into()))?;
+    }
+    let mut extra = None;
+    if opts.sidecars && (leftover || !mkv.attachments.is_empty()) {
+        let path = sidecar_path(dst, "extra", "mkv");
+        extra_mkv(src, &path, leftover)?;
+        cleanup.0.push(path.clone());
+        report.sidecars.push(path.clone());
+        extra = Some(restore::file_name(&path));
+        if !mkv.attachments.is_empty() {
+            report.notes.push(format!("{} attachments are in the extra sidecar", mkv.attachments.len()));
+        }
+    }
+
+    mp4_manifest(dst, &mkv, &planned, &slots, &subs, extra, &report)?;
+    cleanup.keep();
+    Ok(report)
+}
+
+/// Where a track of the new MP4 comes from: a moved track, or a sidecar coming back.
+#[derive(Clone, Copy)]
+enum Slot {
+    Moved(usize),
+    Side(usize),
+}
+
+/// Write the media of an MKV-to-MP4 conversion, interleaved in half-second runs, to a file beside
+/// the destination, copy it into the policy layout, and check every packet.
+#[allow(clippy::too_many_arguments)]
+fn write_mp4_media(
+    src: &Path,
+    dst: &Path,
+    mov: bool,
+    movie_ts: u32,
+    mkv: &MkvFile,
+    f: &File,
+    planned: &[Planned],
+    sides: &[restore::Mp4SideTrack],
+    slots: &[(Option<usize>, Slot)],
+    configs: Vec<TrackConfig>,
+    cleanup: &mut Cleanup,
+) -> Result<()> {
     let stage = crate::inplace::Stage::beside(dst)?;
     let tmp = stage.path.clone();
     let mut wopts = WriterOptions::new(if mov { Brand::Mov } else { Brand::Mp4 });
     wopts.movie_timescale = movie_ts;
     let mut w = Mp4Writer::new(BufWriter::with_capacity(1 << 20, File::create_new(&tmp)?), wopts).map_err(|e| Error::Write(e.into()))?;
     let mut ids = Vec::new();
-    for p in &planned {
-        ids.push(w.add_track(p.cfg.clone()).map_err(|e| Error::Write(e.into()))?);
+    for cfg in configs {
+        ids.push(w.add_track(cfg).map_err(|e| Error::Write(e.into()))?);
     }
     let mut order: Vec<(i64, usize, usize)> = Vec::new();
-    for (k, p) in planned.iter().enumerate() {
-        let ts = i128::from(p.cfg.timescale.max(1));
-        for (n, d) in p.timing.dts.iter().enumerate() {
-            let ns = (i128::from(*d + p.timing.first_pts) * 1_000_000_000 / ts) as i64;
-            order.push((ns.div_euclid(500_000_000), k, n));
+    for (at, (_, slot)) in slots.iter().enumerate() {
+        match *slot {
+            Slot::Moved(k) => {
+                let p = &planned[k];
+                let ts = i128::from(p.cfg.timescale.max(1));
+                for (n, d) in p.timing.dts.iter().enumerate() {
+                    let ns = (i128::from(*d + p.timing.first_pts) * 1_000_000_000 / ts) as i64;
+                    order.push((ns.div_euclid(500_000_000), at, n));
+                }
+            }
+            Slot::Side(j) => {
+                let t = &sides[j].mp4.tracks[0];
+                let ts = i128::from(t.timescale.max(1));
+                for (n, s) in t.samples.iter().enumerate() {
+                    let ns = (i128::from(s.dts) * 1_000_000_000 / ts) as i64;
+                    order.push((ns.div_euclid(500_000_000), at, n));
+                }
+            }
         }
     }
     order.sort_unstable();
-    for (_, k, n) in order {
-        let p = &planned[k];
-        let data = mkv.read_sample(&f, p.source, n).map_err(|e| Error::Read(e.into()))?;
-        let s = WriteSample {
-            data: &data,
-            duration: p.timing.durations[n],
-            composition_offset: p.timing.offsets[n],
-            is_sync: mkv.tracks[p.source].samples[n].keyframe,
-        };
-        w.write_sample(ids[k], s).map_err(|e| Error::Write(e.into()))?;
+    for (_, at, n) in order {
+        match slots[at].1 {
+            Slot::Moved(k) => {
+                let p = &planned[k];
+                let data = mkv.read_sample(f, p.source, n).map_err(|e| Error::Read(e.into()))?;
+                let s = WriteSample {
+                    data: &data,
+                    duration: p.timing.durations[n],
+                    composition_offset: p.timing.offsets[n],
+                    is_sync: mkv.tracks[p.source].samples[n].keyframe,
+                };
+                w.write_sample(ids[at], s).map_err(|e| Error::Write(e.into()))?;
+            }
+            Slot::Side(j) => {
+                let side = &sides[j];
+                let s = &side.mp4.tracks[0].samples[n];
+                let data = side.mp4.read_sample(&side.file, 0, n).map_err(|e| Error::Read(e.into()))?;
+                let ws = WriteSample { data: &data, duration: s.duration, composition_offset: (s.pts - s.dts) as i32, is_sync: s.is_sync };
+                w.write_sample(ids[at], ws).map_err(|e| Error::Write(e.into()))?;
+            }
+        }
     }
     let out = w.finish().map_err(|e| Error::Write(e.into()))?;
     out.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
     cleanup.0.push(dst.to_path_buf());
     crate::mp4::copy::copy(&tmp, dst, Default::default()).map_err(|e| Error::Write(e.into()))?;
     let pcm = |p: &Planned| matches!(mkv.tracks[p.source].codec, Codec::Pcm { .. });
-    let moved: Vec<(usize, usize)> = planned.iter().enumerate().filter(|(_, p)| !pcm(p)).map(|(k, p)| (p.source, k)).collect();
+    let mut moved = Vec::new();
+    for (at, (_, slot)) in slots.iter().enumerate() {
+        match *slot {
+            Slot::Moved(k) if pcm(&planned[k]) => {
+                if track_bytes(src, planned[k].source)? != track_bytes(dst, at)? {
+                    return Err(Error::NotLossless(format!("the audio of track {} differs", planned[k].source)));
+                }
+            }
+            Slot::Moved(k) => moved.push((planned[k].source, at)),
+            Slot::Side(j) => check_packets(&sides[j].path, dst, &[(0, at)])?,
+        }
+    }
     check_packets(src, dst, &moved)?;
-    for (k, p) in planned.iter().enumerate().filter(|(_, p)| pcm(p)) {
-        if track_bytes(src, p.source)? != track_bytes(dst, k)? {
-            return Err(Error::NotLossless(format!("the audio of track {} differs", p.source)));
-        }
-    }
+    Ok(())
+}
 
-    mkv_subtitles_to_mp4(src, dst, &mkv, &f, &subtitle_tracks, opts, &mut report, &mut cleanup)?;
-    let leftover = mkv_metadata_to_mp4(src, dst, mkv.info.title.as_deref(), &mut report)?;
-    if opts.sidecars && (leftover || !mkv.attachments.is_empty()) {
-        let path = sidecar_path(dst, "extra", "mkv");
-        extra_mkv(src, &path, leftover)?;
-        cleanup.0.push(path.clone());
-        report.sidecars.push(path);
-        if !mkv.attachments.is_empty() {
-            report.notes.push(format!("{} attachments are in the extra sidecar", mkv.attachments.len()));
+/// The manifest of an MKV-to-MP4 conversion, written when converting back would need it.
+#[allow(clippy::too_many_arguments)]
+fn mp4_manifest(
+    dst: &Path,
+    mkv: &MkvFile,
+    planned: &[Planned],
+    slots: &[(Option<usize>, Slot)],
+    subs: &[usize],
+    extra: Option<String>,
+    report: &Report,
+) -> Result<()> {
+    let mut m = Manifest { extra, ..Default::default() };
+    for (at, (_, slot)) in slots.iter().enumerate() {
+        if let Slot::Moved(k) = *slot {
+            let i = planned[k].source;
+            m.tracks.push((at, i, mkv.tracks[i].uid));
         }
     }
-    cleanup.keep();
-    Ok(report)
+    for (n, &i) in subs.iter().enumerate() {
+        m.tracks.push((slots.len() + n, i, mkv.tracks[i].uid));
+    }
+    for t in &report.tracks {
+        match &t.outcome {
+            Outcome::Sidecar(p) => m.sidecars.push((t.index, mkv.tracks[t.index].uid, restore::file_name(p))),
+            Outcome::Translated { sidecar: Some(p), .. } => m.originals.push((t.index, restore::file_name(p))),
+            _ => {}
+        }
+    }
+    if m.needed() {
+        let c = Change::Set { system: System::Mdta, scope: Scope::File, key: restore::MP4_KEY.into(), value: Value::Text(m.render()) };
+        tags::write(dst, &[c]).map_err(|e| Error::Write(e.into()))?;
+    }
+    Ok(())
 }
 
 /// A Matroska track the target cannot hold, written to a sidecar of its own: PGS as a `.sup`,
@@ -747,16 +961,7 @@ fn mkv_track_sidecar(
         _ => "mkv",
     };
     let path = sidecar_path(dst, &format!("{i}.{lang}"), ext);
-    let mut spec = TrackSpec::new(t.kind, t.codec_id.clone());
-    spec.codec_private = t.codec_private.clone();
-    spec.default_duration_ns = t.default_duration_ns;
-    spec.language = Some(t.language.clone());
-    spec.name = (!t.name.is_empty()).then(|| t.name.clone());
-    spec.video_size = t.video.as_ref().map(|v| (v.pixel_width, v.pixel_height));
-    spec.color = t.video.as_ref().and_then(|v| v.color.clone());
-    spec.audio = t.audio.as_ref().map(|a| (a.sampling_frequency, a.channels, a.bit_depth));
-    spec.codec_delay_ns = t.codec_delay_ns;
-    spec.seek_pre_roll_ns = t.seek_pre_roll_ns;
+    let spec = restore::spec_of(t);
     let mopts = MuxOptions { timestamp_scale: tick_ns, writing_app: "frontload".into(), ..Default::default() };
     let mut w = MkvWriter::new(BufWriter::new(File::create_new(&path)?), vec![spec], mopts).map_err(|e| Error::Write(e.into()))?;
     cleanup.0.push(path.clone());
@@ -781,8 +986,9 @@ fn mkv_subtitles_to_mp4(
     opts: &Options,
     report: &mut Report,
     cleanup: &mut Cleanup,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     let listed = subtitles::tracks(src).map_err(|e| Error::Read(e.into()))?;
+    let mut added_tracks = Vec::new();
     for &i in which {
         let t = &mkv.tracks[i];
         let (kind, codec) = ("subtitle".to_string(), t.codec_id.clone());
@@ -794,9 +1000,14 @@ fn mkv_subtitles_to_mp4(
             continue;
         }
         let subs = subtitles::read(src, i).map_err(|e| Error::Read(e.into()))?;
-        let topts =
-            subtitles::TrackOptions { language: Some(iso639(&t.language)), name: (!t.name.is_empty()).then(|| t.name.clone()), default: t.default };
+        let topts = subtitles::TrackOptions {
+            language: Some(iso639(&t.language)),
+            name: (!t.name.is_empty()).then(|| t.name.clone()),
+            default: t.default,
+            uid: None,
+        };
         let added = subtitles::add(dst, &subs, &topts).map_err(|e| Error::Write(e.into()))?;
+        added_tracks.push(i);
         let lossy = matches!(subs.format, Format::Ass { .. }) || added.markup_dropped > 0 || added.overlaps_joined > 0;
         let sidecar = if lossy && opts.sidecars {
             let ext = subs.format.extension().unwrap_or("txt");
@@ -813,15 +1024,15 @@ fn mkv_subtitles_to_mp4(
         }
         report.tracks.push(TrackReport { index: i, kind, codec, outcome: Outcome::Translated { to: "tx3g".into(), sidecar } });
     }
-    Ok(())
+    Ok(added_tracks)
 }
 
 /// Whole-file text tags and the flat chapter list. Returns whether anything was left for the
 /// extra sidecar.
-fn mkv_metadata_to_mp4(src: &Path, dst: &Path, title: Option<&str>, report: &mut Report) -> Result<bool> {
+/// A `TIMECODE` tag is left out when `timecode_back`: the timecode track it came from is back.
+fn mkv_metadata_to_mp4(src: &Path, dst: &Path, found: &tags::Tags, title: Option<&str>, timecode_back: bool, report: &mut Report) -> Result<bool> {
     let mut leftover = false;
     let names = Names::default();
-    let found = tags::read(src).map_err(|e| Error::Read(e.into()))?;
     let mut changes = Vec::new();
     // The Segment's title is the file's title; a TITLE tag, when there is one, wins.
     let has_title = found.tags.iter().any(|t| t.scope == Scope::File && t.key.eq_ignore_ascii_case("TITLE"));
@@ -841,6 +1052,9 @@ fn mkv_metadata_to_mp4(src: &Path, dst: &Path, title: Option<&str>, report: &mut
             Value::Float(x) => Some(x.to_string()),
             _ => None,
         };
+        if restore::is_manifest(&t.key) || (timecode_back && t.scope == Scope::File && t.key == "TIMECODE") {
+            continue;
+        }
         match (t.scope, text) {
             (Scope::File, Some(v)) if t.nested.is_empty() => {
                 match names.common(System::Matroska, &t.key) {
@@ -881,34 +1095,179 @@ fn mkv_metadata_to_mp4(src: &Path, dst: &Path, title: Option<&str>, report: &mut
 /// when `metadata`, Chapters and Tags, each byte for byte.
 fn extra_mkv(src: &Path, out: &Path, metadata: bool) -> Result<()> {
     use fastmkv::ebml;
-    let d = fs::read(src)?;
-
-    let doc = ebml::header(&d, 0).map_err(|e| Error::Read(e.into()))?;
-    let head_len = (doc.width() + doc.size.unwrap_or(0)) as usize;
-    let seg = ebml::header(d.get(head_len..).unwrap_or_default(), 0).map_err(|e| Error::Read(e.into()))?;
-    let start = head_len + seg.width() as usize;
-    let end = seg.size.map_or(d.len(), |s| (start + s as usize).min(d.len()));
     let wanted: &[u32] = if metadata { &[ebml::INFO, ebml::ATTACHMENTS, ebml::CHAPTERS, ebml::TAGS] } else { &[ebml::INFO, ebml::ATTACHMENTS] };
-    let mut body = Vec::new();
-    let mut at = start;
-    while at < end {
-        let Ok(h) = ebml::header(&d[at..end], 0) else { break };
-        let Some(size) = h.size else { break };
-        let len = h.width() as usize + size as usize;
-        if at + len > end {
-            break;
-        }
-        if wanted.contains(&h.id) {
-            body.extend_from_slice(&d[at..at + len]);
-        }
-        at += len;
-    }
-    let mut file = d[..head_len].to_vec();
+    let (head, elements) = restore::level1(src, wanted)?;
+    let body: Vec<u8> = elements.into_iter().flat_map(|(_, b)| b).collect();
+    let mut file = head;
     file.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x01]);
     file.extend_from_slice(&(body.len() as u64).to_be_bytes()[1..]);
     file.extend(body);
     fs::write(out, file)?;
     Ok(())
+}
+
+// ---- Attachments ------------------------------------------------------------------------------
+
+/// What an attachment holding an MP4 tag says it is, so converting back restores the tag.
+const TAG_ATTACHMENT: &str = "frontload: MP4 tag ";
+
+fn ebml_size(n: u64) -> Vec<u8> {
+    let mut v = vec![0x01];
+    v.extend_from_slice(&n.to_be_bytes()[1..]);
+    v
+}
+
+fn ebml_element(id: u32, body: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = id.to_be_bytes().iter().copied().skip_while(|b| *b == 0).collect();
+    out.extend(ebml_size(body.len() as u64));
+    out.extend_from_slice(body);
+    out
+}
+
+fn ebml_uint(id: u32, v: u64) -> Vec<u8> {
+    let b: Vec<u8> = v.to_be_bytes().iter().copied().skip_while(|b| *b == 0).collect();
+    ebml_element(id, if b.is_empty() { &[0] } else { &b })
+}
+
+/// An `AttachedFile` element.
+fn attached_file(name: &str, mime: &str, description: Option<&str>, data: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    if let Some(d) = description {
+        body.extend(ebml_element(0x467E, d.as_bytes()));
+    }
+    body.extend(ebml_element(0x466E, name.as_bytes()));
+    body.extend(ebml_element(0x4660, mime.as_bytes()));
+    body.extend(ebml_element(0x465C, data));
+    body.extend(ebml_uint(0x46AE, crate::chapters::new_uid()));
+    ebml_element(0x61A7, &body)
+}
+
+/// Add level-1 `elements` at the end of the Segment of the Matroska file at `path`, which must
+/// have a known Segment size.
+fn append_to_segment(path: &Path, elements: &[u8]) -> Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::FileExt;
+    let mut f = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut head = vec![0u8; 64];
+    let n = f.read_at(&mut head, 0)?;
+    head.truncate(n);
+    let bad = |what: &str| Error::Write(format!("the new file's {what} does not parse").into());
+    let doc = fastmkv::ebml::header(&head, 0).map_err(|_| bad("EBML header"))?;
+    let seg_at = (doc.width() + doc.size.unwrap_or(0)) as usize;
+    let mut sh = vec![0u8; 16];
+    f.read_exact_at(&mut sh, seg_at as u64)?;
+    let seg = fastmkv::ebml::header(&sh, 0).map_err(|_| bad("Segment"))?;
+    let size = seg.size.ok_or_else(|| bad("Segment size"))?;
+    let new = size + elements.len() as u64;
+    let w = usize::from(seg.size_len);
+    if w < 8 && new >= (1u64 << (7 * w)) - 1 {
+        return Err(Error::Write("the Segment's size field is too short to grow".into()));
+    }
+    let mut field = new.to_be_bytes()[8 - w..].to_vec();
+    field[0] |= 0x80 >> (w - 1);
+    f.write_all_at(&field, (seg_at + usize::from(seg.id_len)) as u64)?;
+    f.seek(SeekFrom::Start(seg_at as u64 + seg.width() + size))?;
+    f.write_all(elements)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// The file name and media type for a picture.
+fn picture_kind(format: tags::ImageFormat) -> (&'static str, &'static str) {
+    match format {
+        tags::ImageFormat::Jpeg => ("jpg", "image/jpeg"),
+        tags::ImageFormat::Png => ("png", "image/png"),
+        tags::ImageFormat::Bmp => ("bmp", "image/bmp"),
+    }
+}
+
+/// MP4 tags that are not text, as Matroska attachments: cover art as `cover.jpg` (the name
+/// Matroska players look for), anything else under a description that names the tag. Returns the
+/// `AttachedFile` elements and how many tags they hold; a tag whose data `skip` accepts is left out.
+fn tag_attachments(found: &tags::Tags, skip: &dyn Fn(&[u8]) -> bool) -> (Vec<u8>, usize) {
+    let mut files = Vec::new();
+    let mut n = 0;
+    let mut covers = 0;
+    for t in found.tags.iter().filter(|t| t.scope == Scope::File) {
+        if let Value::Image { data, .. } | Value::Binary(data) = &t.value
+            && skip(data)
+        {
+            continue;
+        }
+        match &t.value {
+            Value::Image { format, data } if t.key == "covr" => {
+                let (ext, mime) = picture_kind(*format);
+                let name = if covers == 0 { format!("cover.{ext}") } else { format!("cover{}.{ext}", covers + 1) };
+                covers += 1;
+                files.extend(attached_file(&name, mime, Some(&format!("{TAG_ATTACHMENT}{:?} covr", t.system)), data));
+            }
+            Value::Image { format, data } => {
+                let (ext, mime) = picture_kind(*format);
+                files.extend(attached_file(
+                    &format!("{}.{ext}", safe_name(&t.key)),
+                    mime,
+                    Some(&format!("{TAG_ATTACHMENT}{:?} {}", t.system, t.key)),
+                    data,
+                ));
+            }
+            Value::Binary(data) => {
+                let d = format!("{TAG_ATTACHMENT}{:?} {}", t.system, t.key);
+                files.extend(attached_file(&format!("{}.bin", safe_name(&t.key)), "application/octet-stream", Some(&d), data));
+            }
+            _ => continue,
+        }
+        n += 1;
+    }
+    (files, n)
+}
+
+fn safe_name(key: &str) -> String {
+    key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+fn system_named(s: &str) -> Option<System> {
+    Some(match s {
+        "Mdta" => System::Mdta,
+        "Ilst" => System::Ilst,
+        "Udta" => System::Udta,
+        _ => return None,
+    })
+}
+
+/// Matroska attachments that are MP4 tags: cover art (an image whose name starts `cover`), and
+/// those an earlier conversion wrote with a description naming the tag.
+fn attachment_tags(mkv: &MkvFile, f: &File) -> Result<Vec<Change>> {
+    use std::os::unix::fs::FileExt;
+    let mut changes = Vec::new();
+    let mut cover_done = false;
+    for a in &mkv.attachments {
+        let named = a
+            .description
+            .as_deref()
+            .and_then(|d| d.strip_prefix(TAG_ATTACHMENT))
+            .and_then(|r| r.split_once(' '))
+            .and_then(|(s, k)| Some((system_named(s)?, k.to_string())));
+        let image = match a.media_type.as_str() {
+            "image/jpeg" | "image/jpg" => Some(tags::ImageFormat::Jpeg),
+            "image/png" => Some(tags::ImageFormat::Png),
+            "image/bmp" => Some(tags::ImageFormat::Bmp),
+            _ => None,
+        };
+        let cover = image.is_some() && a.name.to_ascii_lowercase().starts_with("cover");
+        if named.is_none() && !(cover && !cover_done) {
+            continue;
+        }
+        let mut data = vec![0u8; usize::try_from(a.data_size).map_err(|_| Error::Unsupported("an attachment too large to hold".into()))?];
+        f.read_exact_at(&mut data, a.data_offset)?;
+        let (system, key) = named.unwrap_or((System::Ilst, "covr".into()));
+        let value = match image {
+            Some(format) if key == "covr" || a.media_type.starts_with("image/") => Value::Image { format, data },
+            _ => Value::Binary(data),
+        };
+        cover_done |= key == "covr";
+        changes.push(Change::Set { system, scope: Scope::File, key, value });
+    }
+    Ok(changes)
 }
 
 // ---- MP4 to Matroska --------------------------------------------------------------------------
@@ -1010,6 +1369,13 @@ fn mkv_spec(t: &isobmff::Track, e: &SampleEntry, first: Option<&[u8]>) -> std::r
         }
         if c != matroska::Color::default() {
             spec.color = Some(c);
+        }
+    }
+    if t.kind == isobmff::TrackKind::Video {
+        match t.display_rotation() {
+            Some(0) => {}
+            Some(q) => spec.projection = Some(matroska::Projection { projection_type: 0, yaw: 0.0, pitch: 0.0, roll: -90.0 * f64::from(q) }),
+            None => {}
         }
     }
     if let Some(a) = &e.audio {
@@ -1119,6 +1485,21 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
     if planned.is_empty() {
         return Err(Error::Unsupported("no track of the source can go into Matroska".into()));
     }
+
+    // Converting back: the manifest an earlier conversion left, and the sidecars it names.
+    let found = tags::read(src).map_err(|e| Error::Read(e.into()))?;
+    let back = restore::find(&found);
+    let sides = match &back {
+        Some(m) => restore::mkv_sidecars(src, m, &mut report.notes)?,
+        None => Vec::new(),
+    };
+    if let Some(m) = &back {
+        for (spec, p) in specs.iter_mut().zip(&planned) {
+            spec.uid = m.uid(p.source);
+        }
+    }
+    let extra = Restored::read(src, back.as_ref(), &mut report)?;
+
     // Video an edit list starts before zero (a camera's pre-roll) cannot be hidden in Matroska:
     // the whole file moves later by the same amount, so the tracks stay in sync. Audio that
     // still starts before zero is the codec's start-up, which Matroska states as CodecDelay.
@@ -1144,18 +1525,64 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
     }
     for (k, p) in planned.iter().enumerate() {
         let t = &mp4.tracks[p.source];
+        if t.kind == isobmff::TrackKind::Video && t.display_rotation().is_none() {
+            report.notes.push(format!("track {} has a display matrix that mirrors or skews the picture, which Matroska cannot say", p.source));
+        }
         if !t.enabled {
             report.notes.push(format!("track {} is disabled in the MP4; Matroska track {} is not default", p.source, k + 1));
         }
-        if t.matrix != [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000] && t.kind == isobmff::TrackKind::Video {
-            report.notes.push(format!("track {} has a display matrix (rotation), which is not translated yet", p.source));
+    }
+    specs.extend(sides.iter().map(|s| s.spec.clone()));
+    for s in &sides {
+        if let restore::MkvSide::Mkv { path, .. } = &s.side {
+            report.notes.push(format!("the original's track {} came back from {}", s.orig, restore::file_name(path)));
+        } else {
+            report.notes.push(format!("the original's track {} came back from its .sup", s.orig));
         }
     }
 
+    let attached = write_mkv_media(src, dst, &mp4, &f, &planned, &sides, specs, early, &extra, &found, &mut cleanup)?;
+    let mut edits = Vec::new();
+    for (k, p) in planned.iter().enumerate() {
+        edits.push((k, crate::tracks::Edit { default: Some(mp4.tracks[p.source].enabled), ..Default::default() }));
+    }
+    crate::tracks::change(dst, &crate::tracks::Changes { edits, order: None }).map_err(|e| Error::Write(e.into()))?;
+
+    let subs = mp4_subtitles_to_mkv(src, dst, &mp4, &text_tracks, back.as_ref(), opts, &mut report, &mut cleanup)?;
+    mp4_metadata_to_mkv(src, dst, &found, timecode, attached, &extra, &mut report)?;
+
+    mkv_order_and_manifest(dst, &mp4, &planned, &sides, &subs, back.as_ref(), &report)?;
+    cleanup.keep();
+    Ok(report)
+}
+
+/// Write the media of an MP4-to-MKV conversion, with the tracks and elements that come back, to a
+/// file beside the destination, copy it into the policy layout, and check every packet. Returns
+/// how many MP4 tags became attachments.
+#[allow(clippy::too_many_arguments)]
+fn write_mkv_media(
+    src: &Path,
+    dst: &Path,
+    mp4: &isobmff::Mp4File,
+    f: &File,
+    planned: &[MkvPlanned],
+    sides: &[restore::MkvSideTrack],
+    specs: Vec<TrackSpec>,
+    early: i64,
+    extra: &Restored,
+    found: &tags::Tags,
+    cleanup: &mut Cleanup,
+) -> Result<usize> {
+    let side_frames: Vec<Vec<(i64, bool)>> = sides.iter().map(restore::MkvSideTrack::frames).collect();
     let stage = crate::inplace::Stage::beside(dst)?;
     let tmp = stage.path.clone();
-    let mopts =
-        MuxOptions { timestamp_scale: MKV_TICK_NS, writing_app: "frontload".into(), cluster_duration_ns: 2_000_000_000, ..Default::default() };
+    let mopts = MuxOptions {
+        timestamp_scale: MKV_TICK_NS,
+        writing_app: "frontload".into(),
+        cluster_duration_ns: 2_000_000_000,
+        title: extra.title.clone(),
+        ..Default::default()
+    };
     let mut w = MkvWriter::new(BufWriter::with_capacity(1 << 20, File::create_new(&tmp)?), specs, mopts).map_err(|e| Error::Write(e.into()))?;
     // Interleaved by decode time.
     let mut order: Vec<(i64, usize, usize)> = Vec::new();
@@ -1167,12 +1594,22 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
             order.push((dts, k, n));
         }
     }
+    for (j, frames) in side_frames.iter().enumerate() {
+        order.extend(frames.iter().enumerate().map(|(n, f)| (f.0, planned.len() + j, n)));
+    }
     order.sort_unstable();
     for (_, k, n) in order {
+        if k >= planned.len() {
+            let j = k - planned.len();
+            let (data, dur) = sides[j].frame(n)?;
+            let (pts, key) = side_frames[j][n];
+            w.write_frame(k, pts - early, key, &data, dur).map_err(|e| Error::Write(e.into()))?;
+            continue;
+        }
         let p = &planned[k];
         let (r, pts, key) = &p.frames[n];
         let data = if r.len() == 1 {
-            mp4.read_sample(&f, p.source, r.start).map_err(|e| Error::Read(e.into()))?
+            mp4.read_sample(f, p.source, r.start).map_err(|e| Error::Read(e.into()))?
         } else {
             use std::os::unix::fs::FileExt;
             let ss = &mp4.tracks[p.source].samples[r.clone()];
@@ -1183,6 +1620,27 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
         w.write_frame(k, *pts, *key, &data, None).map_err(|e| Error::Write(e.into()))?;
     }
     w.finish().map_err(|e| Error::Write(e.into()))?.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
+
+    // Non-text tags become attachments, beside the attachments that come back, unless they came
+    // from one of those.
+    let came_back = restore::attachment_data(extra.attachments.as_deref().unwrap_or_default());
+    let (files, attached) = tag_attachments(found, &|d| came_back.iter().any(|a| a == d));
+    let mut elements = Vec::new();
+    match &extra.attachments {
+        Some(a) => {
+            let mut body: Vec<u8> = restore::children(a).into_iter().flat_map(|(id, b)| ebml_element(id, b)).collect();
+            body.extend(files);
+            elements.extend(ebml_element(fastmkv::ebml::ATTACHMENTS, &body));
+        }
+        None if !files.is_empty() => elements.extend(ebml_element(fastmkv::ebml::ATTACHMENTS, &files)),
+        None => {}
+    }
+    for e in [&extra.chapters, &extra.tags].into_iter().flatten() {
+        elements.extend_from_slice(e);
+    }
+    if !elements.is_empty() {
+        append_to_segment(&tmp, &elements)?;
+    }
     cleanup.0.push(dst.to_path_buf());
     crate::mkv::copy::copy(&tmp, dst, Default::default()).map_err(|e| Error::Write(e.into()))?;
     let moved: Vec<(usize, usize)> = planned.iter().enumerate().filter(|(_, p)| !p.joined).map(|(k, p)| (p.source, k)).collect();
@@ -1192,16 +1650,105 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
             return Err(Error::NotLossless(format!("the audio of track {} differs", p.source)));
         }
     }
-    let mut edits = Vec::new();
-    for (k, p) in planned.iter().enumerate() {
-        edits.push((k, crate::tracks::Edit { default: Some(mp4.tracks[p.source].enabled), ..Default::default() }));
+    for (j, s) in sides.iter().enumerate() {
+        if let restore::MkvSide::Mkv { path, .. } = &s.side {
+            check_packets(path, dst, &[(0, planned.len() + j)])?;
+        }
     }
-    crate::tracks::change(dst, &crate::tracks::Changes { edits, order: None }).map_err(|e| Error::Write(e.into()))?;
+    Ok(attached)
+}
 
-    mp4_subtitles_to_mkv(src, dst, &mp4, &text_tracks, opts, &mut report, &mut cleanup)?;
-    mp4_metadata_to_mkv(src, dst, timecode, &mut report)?;
-    cleanup.keep();
-    Ok(report)
+/// Put the tracks back in the original's order when converting back, and write the manifest
+/// when converting back from this file would need it.
+fn mkv_order_and_manifest(
+    dst: &Path,
+    mp4: &isobmff::Mp4File,
+    planned: &[MkvPlanned],
+    sides: &[restore::MkvSideTrack],
+    subs: &[usize],
+    back: Option<&Manifest>,
+    report: &Report,
+) -> Result<()> {
+    // Where each track of the new file came from, in the original when converting back.
+    let mut from: Vec<(usize, Option<usize>)> = planned.iter().map(|p| (p.source, back.and_then(|m| m.original(p.source)))).collect();
+    from.extend(sides.iter().map(|s| (usize::MAX, Some(s.orig))));
+    from.extend(subs.iter().map(|&i| (i, back.and_then(|m| m.original(i)))));
+    let mut order: Vec<usize> = (0..from.len()).collect();
+    if back.is_some() {
+        order.sort_by_key(|&k| (from[k].1.unwrap_or(usize::MAX), k));
+        if order.iter().enumerate().any(|(a, b)| a != *b) {
+            crate::tracks::change(dst, &crate::tracks::Changes { edits: Vec::new(), order: Some(order.clone()) })
+                .map_err(|e| Error::Write(e.into()))?;
+        }
+    }
+
+    // The manifest, for converting back.
+    let mut m = Manifest::default();
+    for (here, &k) in order.iter().enumerate() {
+        if from[k].0 != usize::MAX {
+            m.tracks.push((here, from[k].0, 0));
+        }
+    }
+    for t in &report.tracks {
+        if let Outcome::Sidecar(p) = &t.outcome {
+            m.sidecars.push((t.index, 0, restore::file_name(p)));
+        }
+    }
+    for (i, t) in mp4.tracks.iter().enumerate() {
+        for (kind, ids) in t.references.iter().filter(|(k, _)| &k.0 != b"chap") {
+            let to: Vec<usize> = ids.iter().filter_map(|id| mp4.tracks.iter().position(|t| t.id == *id)).collect();
+            if !to.is_empty() {
+                m.refs.push((i, kind.0, to));
+            }
+        }
+    }
+    if m.needed() {
+        let c = Change::Set { system: System::Matroska, scope: Scope::File, key: restore::MKV_KEY.into(), value: Value::Text(m.render()) };
+        tags::write(dst, &[c]).map_err(|e| Error::Write(e.into()))?;
+    }
+    Ok(())
+}
+
+/// What comes back from an `extra.mkv` sidecar: the Segment title, and the Attachments, Chapters
+/// and Tags elements whole. Chapters come back only when the MP4's chapters are still the ones
+/// they became; if they were changed since, the MP4's win.
+#[derive(Default)]
+struct Restored {
+    title: Option<String>,
+    attachments: Option<Vec<u8>>,
+    chapters: Option<Vec<u8>>,
+    tags: Option<Vec<u8>>,
+}
+
+impl Restored {
+    fn read(src: &Path, back: Option<&Manifest>, report: &mut Report) -> Result<Restored> {
+        use fastmkv::ebml;
+        let Some(name) = back.and_then(|m| m.extra.as_deref()) else { return Ok(Restored::default()) };
+        let Some(path) = restore::beside(src, name) else {
+            report.notes.push(format!("the sidecar {name} is not beside the file: its attachments, chapters and tags do not come back"));
+            return Ok(Restored::default());
+        };
+        let (_, elements) = restore::level1(&path, &[ebml::INFO, ebml::ATTACHMENTS, ebml::CHAPTERS, ebml::TAGS])?;
+        let get = |id: u32| elements.iter().find(|e| e.0 == id).map(|e| e.1.clone());
+        let mut r = Restored {
+            title: get(ebml::INFO).and_then(|i| restore::info_title(&i)),
+            attachments: get(ebml::ATTACHMENTS),
+            chapters: None,
+            tags: get(ebml::TAGS),
+        };
+        if let Some(ch) = get(ebml::CHAPTERS) {
+            let near = |a: &crate::chapters::Mark, b: &crate::chapters::Mark| a.title == b.title && a.start_ns.abs_diff(b.start_ns) <= 1_000_000;
+            let now = crate::chapters::read(src).map(|c| c.marks()).unwrap_or_default();
+            let then = crate::chapters::read(&path).map(|c| c.marks()).unwrap_or_default();
+            if now.is_empty() || (now.len() == then.len() && now.iter().zip(&then).all(|(a, b)| near(a, b))) {
+                r.chapters = Some(ch);
+            } else {
+                report.notes.push(format!("the chapters were changed since {name} was written, so the MP4's are used"));
+            }
+        }
+        report.notes.push(format!("the Segment title, attachments, chapters and tags came back from {name}"));
+        Ok(r)
+    }
 }
 
 /// The length and hash of all of a track's bytes in order, read in runs of adjacent samples,
@@ -1299,20 +1846,40 @@ fn mp4_track_sidecar(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Returns the tracks added, in order.
 fn mp4_subtitles_to_mkv(
     src: &Path,
     dst: &Path,
     mp4: &isobmff::Mp4File,
     which: &[usize],
+    back: Option<&Manifest>,
     opts: &Options,
     report: &mut Report,
     cleanup: &mut Cleanup,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     let f = File::open(src)?;
+    let mut added = Vec::new();
     for &i in which {
         let t = &mp4.tracks[i];
         let kind = "subtitle".to_string();
         let codec = t.entries.first().map_or_else(String::new, |e| String::from_utf8_lossy(&e.format.0).into_owned());
+        // The original subtitles, when translating them lost something and they are beside the file.
+        if let Some(path) = back.and_then(|m| m.original_subtitles(src, m.original(i)?)) {
+            let subs = subtitles::parse_file(&path).map_err(|e| Error::Read(e.into()))?;
+            let t = &mp4.tracks[i];
+            let topts = subtitles::TrackOptions {
+                language: Some(iso639(&t.language)),
+                name: t.name.clone(),
+                default: t.enabled,
+                uid: back.and_then(|m| m.uid(i)),
+            };
+            subtitles::add(dst, &subs, &topts).map_err(|e| Error::Write(e.into()))?;
+            added.push(i);
+            let to = format!("{:?}", subs.format);
+            report.notes.push(format!("track {i}: the original subtitles came back from {}", restore::file_name(&path)));
+            report.tracks.push(TrackReport { index: i, kind, codec, outcome: Outcome::Translated { to, sidecar: None } });
+            continue;
+        }
         let subs = match subtitles::read(src, i) {
             Ok(s) => s,
             Err(e) => {
@@ -1323,18 +1890,31 @@ fn mp4_subtitles_to_mkv(
         };
         let to = if subs.format == Format::WebVtt { Format::WebVtt } else { Format::SubRip };
         let subs = subs.convert(to.clone());
-        let topts = subtitles::TrackOptions { language: Some(iso639(&t.language)), name: t.name.clone(), default: t.enabled };
+        let topts = subtitles::TrackOptions {
+            language: Some(iso639(&t.language)),
+            name: t.name.clone(),
+            default: t.enabled,
+            uid: back.and_then(|m| m.uid(i)),
+        };
         subtitles::add(dst, &subs, &topts).map_err(|e| Error::Write(e.into()))?;
+        added.push(i);
         let to = if to == Format::WebVtt { "S_TEXT/WEBVTT" } else { "S_TEXT/UTF8" };
         report.tracks.push(TrackReport { index: i, kind, codec, outcome: Outcome::Translated { to: to.into(), sidecar: None } });
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Text tags and the flat chapter list, and the timecode as a `TIMECODE` tag.
-fn mp4_metadata_to_mkv(src: &Path, dst: &Path, timecode: Option<String>, report: &mut Report) -> Result<()> {
+fn mp4_metadata_to_mkv(
+    src: &Path,
+    dst: &Path,
+    found: &tags::Tags,
+    timecode: Option<String>,
+    attached: usize,
+    extra: &Restored,
+    report: &mut Report,
+) -> Result<()> {
     let names = Names::default();
-    let found = tags::read(src).map_err(|e| Error::Read(e.into()))?;
     let mut changes: Vec<Change> = Vec::new();
     let set = |key: String, v: String, changes: &mut Vec<Change>| {
         if !changes.iter().any(|c| matches!(c, Change::Set { key: k, .. } if *k == key)) {
@@ -1348,31 +1928,96 @@ fn mp4_metadata_to_mkv(src: &Path, dst: &Path, timecode: Option<String>, report:
             Value::Float(x) => Some(x.to_string()),
             _ => None,
         };
+        if restore::is_manifest(&t.key) {
+            continue;
+        }
         match (t.scope, text) {
             (Scope::File, Some(v)) => {
                 let key = match names.common(t.system, &t.key).and_then(|c| names.keys(c).iter().find(|(s, _)| *s == System::Matroska)) {
                     Some((_, k)) => k.clone(),
                     None => t.key.clone(),
                 };
+                // The title that came back as the Segment's title is not also a tag.
+                if key == "TITLE" && extra.title.as_deref() == Some(v.as_str()) {
+                    report.tags_translated += 1;
+                    continue;
+                }
                 set(key, v, &mut changes);
                 report.tags_translated += 1;
             }
+            (Scope::File, None) if matches!(t.value, Value::Image { .. } | Value::Binary(_)) => {}
             _ => report.tags_carried += 1,
         }
+    }
+    report.tags_translated += attached;
+    if attached > 0 {
+        report.notes.push(format!("{attached} tags that are not text, such as cover art, are attachments"));
     }
     if let Some(tc) = timecode {
         set("TIMECODE".into(), tc, &mut changes);
     }
     if report.tags_carried > 0 {
-        report.notes.push(format!("{} tags that are not text (such as cover art) are not carried yet", report.tags_carried));
+        report.notes.push(format!("{} tags for single tracks are not carried yet", report.tags_carried));
     }
     if !changes.is_empty() {
         tags::write(dst, &changes).map_err(|e| Error::Write(e.into()))?;
     }
     let marks = crate::chapters::read(src).map_err(|e| Error::Read(e.into()))?.marks();
-    if !marks.is_empty() {
+    if extra.chapters.is_some() {
+        report.chapters = crate::chapters::read(dst).map(|c| c.marks().len()).unwrap_or(marks.len());
+    } else if !marks.is_empty() {
         crate::chapters::set_marks(dst, &marks).map_err(|e| Error::Write(e.into()))?;
         report.chapters = marks.len();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An E-AC-3 syncframe header of `words` 16-bit words, 48 kHz, six blocks.
+    fn frame(strmtyp: u32, acmod: u32, lfeon: u32, words: u32, chanmap: Option<u32>) -> Vec<u8> {
+        let mut w = Bits::default();
+        for (v, n) in [(0x0B77, 16), (strmtyp, 2), (0, 3), (words - 1, 11), (0, 2), (3, 2), (acmod, 3), (lfeon, 1), (16, 5), (0, 5), (0, 1)] {
+            w.put(v, n);
+        }
+        if strmtyp == 1 {
+            match chanmap {
+                Some(m) => {
+                    w.put(1, 1);
+                    w.put(m, 16);
+                }
+                None => w.put(0, 1),
+            }
+        }
+        let mut out = w.out;
+        out.resize(words as usize * 2, 0);
+        out
+    }
+
+    fn fields(b: &[u8], widths: &[u32]) -> Vec<u32> {
+        let mut r = Reader { b, n: 0 };
+        widths.iter().map(|&n| r.get(n as usize).unwrap()).collect()
+    }
+
+    #[test]
+    fn dec3_of_a_single_substream() {
+        let d = dec3(&frame(0, 7, 1, 384, None)).unwrap();
+        // data_rate, num_ind_sub, fscod, bsid, reserved, asvc, bsmod, acmod, lfeon, reserved, num_dep_sub, reserved
+        assert_eq!(fields(&d, &[13, 3, 2, 5, 1, 1, 3, 3, 1, 3, 4, 1]), [192, 0, 0, 16, 0, 0, 0, 7, 1, 0, 0, 0]);
+    }
+
+    /// 7.1 as Blu-ray and streaming services carry it: 5.1 in the independent substream, and the
+    /// back surround pair (chanmap bit 6) in a dependent one, which dec3 states as chan_loc bit 1.
+    #[test]
+    fn dec3_of_seven_one() {
+        let mut p = frame(0, 7, 1, 384, None);
+        p.extend(frame(1, 2, 0, 128, Some(1 << (15 - 6))));
+        let d = dec3(&p).unwrap();
+        assert_eq!(fields(&d, &[13, 3, 2, 5, 1, 1, 3, 3, 1, 3, 4, 9]), [256, 0, 0, 16, 0, 0, 0, 7, 1, 0, 1, 2]);
+        // A dependent substream with no independent one before it, or bytes left over, is refused.
+        assert!(dec3(&frame(1, 2, 0, 128, Some(0))).is_none());
+        assert!(dec3(&p[..p.len() - 1]).is_none());
+    }
 }

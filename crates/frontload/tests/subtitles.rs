@@ -240,7 +240,7 @@ fn a_sidecar_file_adds_a_timed_text_track_to_an_mp4() {
     // A file ffmpeg wrote has no room, so the first track goes through a copy; the copy has
     // room, so the second is written in place.
     let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
-    let opts = subtitles::TrackOptions { language: Some("fra".into()), name: Some("Signs".into()), default: true };
+    let opts = subtitles::TrackOptions { language: Some("fra".into()), name: Some("Signs".into()), default: true, uid: None };
     let added = subtitles::add(&src, &ass, &opts).unwrap();
     assert_eq!(added.written, subtitles::Written::Copied);
     assert_eq!((added.markup_dropped, added.overlaps_joined), (2, 0));
@@ -313,8 +313,12 @@ fn track_flags_names_order_and_removal() {
     }
     let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
     for lang in ["eng", "fra", "deu"] {
-        subtitles::add(&src, &srt, &subtitles::TrackOptions { language: Some(lang.into()), name: Some(lang.to_uppercase()), default: lang == "eng" })
-            .unwrap();
+        subtitles::add(
+            &src,
+            &srt,
+            &subtitles::TrackOptions { language: Some(lang.into()), name: Some(lang.to_uppercase()), default: lang == "eng", uid: None },
+        )
+        .unwrap();
     }
     let video = frontload::verify::packets(&src).unwrap()[0].packets.clone();
     let edit = Edit { language: Some("spa".into()), name: Some(Some("Spanish".into())), default: Some(true), forced: None };
@@ -359,7 +363,9 @@ fn sidecar_files_add_tracks_to_an_mkv() {
     let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
     let ass = subtitles::parse(ASS, Format::Ass { ssa: false }).unwrap();
     let vtt = subtitles::parse(VTT, Format::WebVtt).unwrap();
-    let a = subtitles::add(&p, &srt, &subtitles::TrackOptions { language: Some("eng".into()), name: Some("English".into()), default: true }).unwrap();
+    let a =
+        subtitles::add(&p, &srt, &subtitles::TrackOptions { language: Some("eng".into()), name: Some("English".into()), default: true, uid: None })
+            .unwrap();
     assert_eq!((a.written, a.id), (subtitles::Written::Copied, 2));
     subtitles::add(&p, &ass, &subtitles::TrackOptions { language: Some("pt-BR".into()), ..Default::default() }).unwrap();
     subtitles::add(&p, &vtt, &subtitles::TrackOptions::default()).unwrap();

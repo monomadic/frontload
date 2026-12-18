@@ -73,6 +73,14 @@ pub struct TrackConfig {
     /// track's priming from the edit list only when the track has this group. Written by
     /// [`Mp4Writer`]; [`FragmentedWriter`] ignores it.
     pub roll_distance: Option<i16>,
+    /// The `tkhd` display matrix {a, b, u, c, d, v, x, y, w} (16.16, 16.16, 2.30), as
+    /// [`crate::isobmff::Track::matrix`] reads it; the identity when `None`.
+    /// [`TrackConfig::rotation`] builds one for a quarter turn.
+    pub matrix: Option<[i32; 9]>,
+    /// Track references (`tref`) besides the timecode and chapter links the writer makes itself:
+    /// the kind, such as `cdsc` for metadata describing a track, and the ids of the tracks
+    /// referred to (track ids are the [`Mp4Writer::add_track`](crate::isobmff::Mp4Writer::add_track) index plus one).
+    pub references: Vec<([u8; 4], Vec<u32>)>,
 }
 
 impl TrackConfig {
@@ -87,6 +95,23 @@ impl TrackConfig {
             handler_name: None,
             name: None,
             roll_distance: None,
+            matrix: None,
+            references: Vec::new(),
+        }
+    }
+
+    /// The display matrix for `quarter_turns` clockwise (0 to 3) of a `width` × `height` picture,
+    /// as cameras and ffmpeg write it: a rotation, then a move back into view. Read back by
+    /// [`crate::isobmff::Track::display_rotation`].
+    pub fn rotation(quarter_turns: u8, width: u32, height: u32) -> [i32; 9] {
+        let (w, h) = ((width as i32) << 16, (height as i32) << 16);
+        let one = 0x1_0000;
+        let wz = 0x4000_0000;
+        match quarter_turns % 4 {
+            1 => [0, one, 0, -one, 0, 0, h, 0, wz],
+            2 => [-one, 0, 0, 0, -one, 0, w, h, wz],
+            3 => [0, -one, 0, one, 0, 0, 0, w, wz],
+            _ => [one, 0, 0, 0, one, 0, 0, 0, wz],
         }
     }
 }

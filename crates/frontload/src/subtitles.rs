@@ -269,6 +269,9 @@ pub struct TrackOptions {
     pub name: Option<String>,
     /// Shown unless the viewer picks another track.
     pub default: bool,
+    /// Matroska only: the new track's `TrackUID`, to keep the identity a track had in another
+    /// file, so tags and chapters that target it still do. A new random one when `None`.
+    pub uid: Option<u64>,
 }
 
 /// What [`add`] did.
@@ -545,7 +548,7 @@ fn add_mkv(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
     let (codec, private, blocks) = matroska_form(subs);
     let mut entry = vec![
         element_min(0xD7, &fastmkv::ebml::encode_uint(number)),
-        element_min(0x73C5, &crate::chapters::new_uid().to_be_bytes()),
+        element_min(0x73C5, &opts.uid.filter(|&u| u != 0).unwrap_or_else(crate::chapters::new_uid).to_be_bytes()),
         element_min(0x83, &[0x11]),
         element_min(0x88, &[u8::from(opts.default)]),
         element_min(0x9C, &[0]),

@@ -14,11 +14,12 @@ use crate::matroska::ids::{
     CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS, CUES, DEFAULT_DURATION, DISCARD_PADDING, DOC_TYPE, DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION, DURATION,
     EBML, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION, EBML_VERSION, FLAG_LACING, INFO, LANGUAGE, LUMINANCE_MAX, LUMINANCE_MIN,
     MASTERING_METADATA, MATRIX_COEFFICIENTS, MAX_CLL, MAX_FALL, MUXING_APP, NAME, PIXEL_HEIGHT, PIXEL_WIDTH, PRIMARIES, PRIMARY_B_X, PRIMARY_B_Y,
-    PRIMARY_G_X, PRIMARY_G_Y, PRIMARY_R_X, PRIMARY_R_Y, RANGE, REFERENCE_BLOCK, SAMPLING_FREQUENCY, SEEK, SEEK_HEAD, SEEK_ID, SEEK_POSITION,
-    SEEK_PRE_ROLL, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TITLE, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACK_UID, TRACKS,
-    TRANSFER_CHARACTERISTICS, VIDEO, VOID, WHITE_POINT_X, WHITE_POINT_Y, WRITING_APP,
+    PRIMARY_G_X, PRIMARY_G_Y, PRIMARY_R_X, PRIMARY_R_Y, PROJECTION, PROJECTION_POSE_PITCH, PROJECTION_POSE_ROLL, PROJECTION_POSE_YAW,
+    PROJECTION_TYPE, RANGE, REFERENCE_BLOCK, SAMPLING_FREQUENCY, SEEK, SEEK_HEAD, SEEK_ID, SEEK_POSITION, SEEK_PRE_ROLL, SEGMENT, SIMPLE_BLOCK,
+    TIMESTAMP, TIMESTAMP_SCALE, TITLE, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACK_UID, TRACKS, TRANSFER_CHARACTERISTICS, VIDEO, VOID,
+    WHITE_POINT_X, WHITE_POINT_Y, WRITING_APP,
 };
-use crate::matroska::track::{Color, TrackKind};
+use crate::matroska::track::{Color, Projection, TrackKind};
 
 /// Lacing used for audio tracks. Only frames of a track with a DefaultDuration lace, and a lace
 /// ends where the timestamps stop advancing by that duration.
@@ -65,6 +66,15 @@ pub struct TrackSpec {
     /// default. A Dolby Vision configuration is one, and a track has at most one:
     /// `BlockAdditionMapping::dolby_vision` builds it (with the `isobmff` feature).
     pub block_addition_mappings: Vec<BlockAdditionMapping>,
+    /// The video track's `Projection` element: its type and pose. A rectangular projection with
+    /// a roll of −90 is a picture shown a quarter turn clockwise, as
+    /// [`VideoInfo::display_rotation`](crate::matroska::VideoInfo::display_rotation) reads it.
+    /// Ignored without a `video_size`.
+    pub projection: Option<Projection>,
+    /// The `TrackUID`, to keep a track's identity when it is copied from another file, so that
+    /// tags and chapters that target it still do. Numbered from 0x1001 when `None`; it must be
+    /// unique in the file and not 0.
+    pub uid: Option<u64>,
 }
 
 impl TrackSpec {
@@ -83,6 +93,8 @@ impl TrackSpec {
             codec_delay_ns: 0,
             seek_pre_roll_ns: 0,
             block_addition_mappings: Vec::new(),
+            projection: None,
+            uid: None,
         }
     }
 }
@@ -364,7 +376,7 @@ impl<W: Write + Seek> MkvWriter<W> {
         for (i, t) in tracks.iter().enumerate() {
             let mut e = Vec::new();
             el_uint(&mut e, TRACK_NUMBER, i as u64 + 1);
-            el_uint(&mut e, TRACK_UID, 0x1000 + i as u64 + 1);
+            el_uint(&mut e, TRACK_UID, t.uid.filter(|&u| u != 0).unwrap_or(0x1000 + i as u64 + 1));
             let ty = match t.kind {
                 TrackKind::Video => 1,
                 TrackKind::Audio => 2,
@@ -403,6 +415,16 @@ impl<W: Write + Seek> MkvWriter<W> {
                 el_uint(&mut v, PIXEL_HEIGHT, ph as u64);
                 if let Some(c) = &t.color {
                     el(&mut v, COLOUR, &colour(c));
+                }
+                if let Some(p) = &t.projection {
+                    let mut body = Vec::new();
+                    el_uint(&mut body, PROJECTION_TYPE, p.projection_type);
+                    for (id, x) in [(PROJECTION_POSE_YAW, p.yaw), (PROJECTION_POSE_PITCH, p.pitch), (PROJECTION_POSE_ROLL, p.roll)] {
+                        if x != 0.0 {
+                            el_float(&mut body, id, x);
+                        }
+                    }
+                    el(&mut v, PROJECTION, &body);
                 }
                 el(&mut e, VIDEO, &v);
             }

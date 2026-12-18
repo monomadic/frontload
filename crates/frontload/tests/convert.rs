@@ -120,17 +120,35 @@ fn matroska_becomes_mp4_with_every_packet_and_sidecars_for_the_rest() {
     assert_eq!(subs.iter().filter(|s| s.format == frontload::subtitles::Format::TimedText).count(), 2, "{subs:?}");
     assert!(frontload::repair::diagnose(&out).unwrap().is_empty());
 
-    // And back: the same packets at the same times, the tags and chapters again.
+    // And back: the sidecars beside the MP4 come back, so the file is the one it started as: every
+    // track in its place with its id, the original subtitles, the attachment, chapters and tags.
     let back = temp("back.mkv");
     let r = convert::convert(&out, &back, &Options::default()).unwrap();
-    assert!(r.tracks.iter().all(|t| !matches!(t.outcome, Outcome::Sidecar(_))), "{r:#?}");
+    assert!(r.sidecars.is_empty(), "{r:#?}");
     let c = packets(&back);
-    same(&a[0], &c[0], 50_000);
-    same(&a[1], &c[1], 50_000);
+    assert_eq!(c.len(), a.len());
+    for (x, y) in a.iter().zip(&c) {
+        same(x, y, 50_000);
+    }
+    let open = |p: &Path| craft_media::matroska::open(std::fs::File::open(p).unwrap()).unwrap();
+    let (m0, m1) = (open(&src), open(&back));
+    assert_eq!(m1.info.title.as_deref(), Some("Test film"));
+    let ids = |m: &craft_media::matroska::MkvFile| m.tracks.iter().map(|t| (t.uid, t.codec_id.clone(), t.language.clone())).collect::<Vec<_>>();
+    assert_eq!(ids(&m0), ids(&m1));
+    let files =
+        |m: &craft_media::matroska::MkvFile| m.attachments.iter().map(|a| (a.name.clone(), a.media_type.clone(), a.data_size)).collect::<Vec<_>>();
+    assert_eq!(files(&m0), files(&m1));
+    for i in [3, 4] {
+        let (x, y) = (frontload::subtitles::read(&src, i).unwrap(), frontload::subtitles::read(&back, i).unwrap());
+        assert_eq!(x.render().unwrap(), y.render().unwrap(), "subtitle track {i}");
+    }
+    assert_eq!(frontload::chapters::read(&back).unwrap().marks(), frontload::chapters::read(&src).unwrap().marks());
     let tags = frontload::tags::read(&back).unwrap();
-    assert!(tags.tags.iter().any(|t| t.key == "TITLE" && t.value.text() == Some("Test film")));
-    assert_eq!(frontload::chapters::read(&back).unwrap().marks().len(), 2);
-    assert_eq!(frontload::subtitles::tracks(&back).unwrap().len(), 2);
+    let text = |k: &str| tags.tags.iter().filter(|t| t.key == k).filter_map(|t| t.value.text()).collect::<Vec<_>>();
+    assert_eq!(text("ARTIST"), ["Someone"]);
+    assert_eq!(text("MYTAG"), ["custom value"]);
+    assert!(text("FRONTLOAD_CONVERT").is_empty() && text("com.frontload.convert").is_empty());
+    assert!(frontload::repair::diagnose(&back).unwrap().is_empty());
 }
 
 #[test]
@@ -178,10 +196,24 @@ fn pcm_and_timecode_from_a_mov() {
     assert!(matches!(r.tracks[2].outcome, Outcome::Sidecar(_)), "{r:#?}");
     let tags = frontload::tags::read(&out).unwrap();
     assert!(tags.tags.iter().any(|t| t.key == "TIMECODE" && t.value.text() == Some("01:00:00:00")), "{tags:#?}");
-    // And back to MOV: PCM again.
+    // And back to MOV: PCM again, and the timecode track comes back from its sidecar, linked to
+    // the video as it was, instead of staying a tag.
     let back = temp("prores-back.mov");
-    convert::convert(&out, &back, &Options::default()).unwrap();
-    same(&packets(&src)[0], &packets(&back)[0], 50_000);
+    let r = convert::convert(&out, &back, &Options::default()).unwrap();
+    assert!(r.sidecars.is_empty(), "{r:#?}");
+    let (a, b) = (packets(&src), packets(&back));
+    assert_eq!(a.len(), b.len());
+    // The PCM is packed differently in each format; the conversion compares it as one stream.
+    for i in [0, 2] {
+        same(&a[i], &b[i], 50_000);
+    }
+    let mov = craft_media::isobmff::open(std::fs::File::open(&back).unwrap()).unwrap();
+    let kinds: Vec<_> = mov.tracks.iter().map(|t| t.kind).collect();
+    use craft_media::isobmff::TrackKind;
+    assert_eq!(kinds, [TrackKind::Video, TrackKind::Audio, TrackKind::Timecode]);
+    assert!(mov.tracks[0].references.iter().any(|(k, ids)| &k.0 == b"tmcd" && ids == &[mov.tracks[2].id]), "{:?}", mov.tracks[0].references);
+    let tags = frontload::tags::read(&back).unwrap();
+    assert!(!tags.tags.iter().any(|t| t.key.contains("TIMECODE") || t.key.contains("frontload")), "{tags:#?}");
 }
 
 #[test]

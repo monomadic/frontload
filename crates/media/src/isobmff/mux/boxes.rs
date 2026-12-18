@@ -110,7 +110,7 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64
     b.u16(0);
     b.i16(if t.handler == Handler::Audio { 0x100 } else { 0 });
     b.u16(0);
-    for v in MATRIX {
+    for v in t.cfg.matrix.unwrap_or(MATRIX) {
         b.i32(v);
     }
     let (w, h) = match &t.cfg.entry.video {
@@ -145,7 +145,7 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64
         b.end(l);
         b.end(e);
     }
-    if t.tmcd_ref.is_some() || t.chap_ref.is_some() {
+    if t.tmcd_ref.is_some() || t.chap_ref.is_some() || !t.cfg.references.is_empty() {
         let r = b.start(b"tref");
         for (kind, id) in [(b"tmcd", t.tmcd_ref), (b"chap", t.chap_ref)] {
             if let Some(id) = id {
@@ -153,6 +153,16 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64
                 b.u32(id);
                 b.end(m);
             }
+        }
+        for (kind, ids) in &t.cfg.references {
+            if ids.is_empty() || (kind == b"tmcd" && t.tmcd_ref.is_some()) || (kind == b"chap" && t.chap_ref.is_some()) {
+                continue;
+            }
+            let m = b.start(kind);
+            for id in ids {
+                b.u32(*id);
+            }
+            b.end(m);
         }
         b.end(r);
     }
