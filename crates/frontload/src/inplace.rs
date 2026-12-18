@@ -16,7 +16,7 @@
 //! A flush is [`File::sync_all`], which on macOS asks the drive to empty its own cache too
 //! (`F_FULLFSYNC`), not only the kernel's.
 //!
-//! Two programs writing the same file at once are not protected against.
+//! Cooperating editors lock the source from recovery through publication.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -172,6 +172,7 @@ pub(crate) enum Stop {
 }
 
 pub(crate) fn write_with(path: &Path, patches: &[Patch], method: Option<Method>, stop: Option<Stop>) -> Result<Method> {
+    let _guard = begin(path)?;
     apply(path, patches, method, stop, false)
 }
 
@@ -195,7 +196,6 @@ pub(crate) fn validate_container(path: &Path) -> io::Result<()> {
 }
 
 fn apply(path: &Path, patches: &[Patch], method: Option<Method>, stop: Option<Stop>, container: bool) -> Result<Method> {
-    recover(path)?;
     if patches.is_empty() {
         return Ok(method.unwrap_or(Method::Clone));
     }
@@ -266,7 +266,13 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
-    File::open(dir)?.sync_all()
+    let dir = File::open(dir)?;
+    match dir.sync_all() {
+        // Some SMB servers support directory fsync but reject F_FULLFSYNC.
+        #[cfg(target_os = "macos")]
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => rustix::fs::fsync(&dir).map_err(Into::into),
+        other => other,
+    }
 }
 
 /// A private directory lets writers use create_new without deleting a sibling first.
@@ -395,7 +401,7 @@ fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>, cont
     f.sync_all()?;
     if !reads_back(&f, patches)? {
         drop(f);
-        recover(path)?;
+        recover_locked(path)?;
         return Err(Error::ReadBack);
     }
     if stop == Some(Stop::BeforeDelete) {
@@ -428,6 +434,31 @@ fn restore(f: &File, entries: &[Entry]) -> Result<()> {
 /// Finish any safe write to `path` that was interrupted. Every write runs this first; a reader
 /// should too, before trusting the file's metadata.
 pub fn recover(path: &Path) -> Result<Recovery> {
+    let _guard = lock_current(path)?;
+    recover_locked(path)
+}
+
+pub(crate) fn begin(path: &Path) -> Result<File> {
+    let guard = lock_current(path)?;
+    recover_locked(path)?;
+    Ok(guard)
+}
+
+// A waiter may hold a descriptor for the old inode after clone-and-swap.
+// Retry against the live name before reading any metadata or journal.
+fn lock_current(path: &Path) -> io::Result<File> {
+    loop {
+        let f = OpenOptions::new().read(true).write(true).open(path)?;
+        f.lock()?;
+        let a = f.metadata()?;
+        let b = fs::metadata(path)?;
+        if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
+            return Ok(f);
+        }
+    }
+}
+
+fn recover_locked(path: &Path) -> Result<Recovery> {
     let journal = journal_path(path);
     let mut bytes = Vec::new();
     match File::open(&journal) {
@@ -506,6 +537,38 @@ mod tests {
         let v = w.add_track(TrackConfig::new(entry, 25)).unwrap();
         w.write_sample(v, WriteSample { data: &[7; 64], duration: 1, composition_offset: 0, is_sync: true }).unwrap();
         w.finish().unwrap();
+    }
+
+    #[test]
+    fn second_process_cannot_take_the_editor_lock() {
+        let key = "FRONTLOAD_LOCK_CHILD";
+        if let Some(path) = std::env::var_os(key) {
+            let f = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            assert!(matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            return;
+        }
+        let (p, _) = file("locked");
+        let guard = begin(&p).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("second_process_cannot_take_the_editor_lock")
+            .env(key, &p)
+            .status()
+            .unwrap();
+        assert!(result.success());
+        drop(guard);
+        assert!(begin(&p).is_ok());
+    }
+
+    #[test]
+    fn interrupted_share_write() {
+        let root = std::env::var_os("FRONTLOAD_SHARE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let path = dir.path().join("interrupted");
+        let data = vec![7; 20000];
+        fs::write(&path, &data).unwrap();
+        write_with(&path, &patches(), Some(Method::Journal), Some(Stop::HalfPatch)).unwrap();
+        assert_eq!(recover(&path).unwrap(), Recovery::RolledBack);
+        assert_eq!(fs::read(&path).unwrap(), data);
     }
 
     #[test]

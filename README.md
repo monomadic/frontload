@@ -72,6 +72,17 @@ reports a journal left behind.
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
 the file will be (`Plan`) so the reserve fits.
 
+## Editing transactions
+
+Build an `edit::Changes` with tags, track changes and optional chapters. Call
+`changes.plan(path)?` to preview the method, logical write bytes, estimated temporary
+storage, front padding and warnings. Call `plan.apply()?` to publish once.
+Planning recovers pending journals. Applying refuses stale plans. Allow extra disk space
+for allocation and temporary journals. Editors using Frontload lock the source from
+recovery through publication. Other software must cooperate with advisory locks.
+Set `FRONTLOAD_SHARE` to a writable share directory when running the
+`interrupted_share_write` test to exercise recovery on a network volume.
+
 ## Probe I/O
 
 Run `cargo test -p frontload --test policy probe_read_budget -- --nocapture` to compare

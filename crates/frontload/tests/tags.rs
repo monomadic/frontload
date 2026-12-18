@@ -312,3 +312,23 @@ fn combined_preview_and_apply() {
         }
     }
 }
+
+#[test]
+fn competing_editors_keep_both_edits() {
+    let p = temp("competing.mp4");
+    roomy(&p, Brand::Mp4);
+    let gate = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for key in ["©nam", "©ART"] {
+            let p = &p;
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                tags::write(p, &[text(System::Ilst, key, "saved")]).unwrap();
+            });
+        }
+    });
+    for key in ["©nam", "©ART"] {
+        assert_eq!(values(&p, System::Ilst, key), [Value::Text("saved".into())]);
+    }
+}

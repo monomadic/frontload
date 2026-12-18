@@ -168,6 +168,14 @@ impl std::error::Error for Error {
     }
 }
 
+impl From<inplace::Error> for Error {
+    fn from(e: inplace::Error) -> Self {
+        match e {
+            inplace::Error::Io(e) => Self::Io(e),
+            other => Self::InPlace(other),
+        }
+    }
+}
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error::Io(e)
@@ -194,7 +202,11 @@ pub fn read(path: &Path) -> Result<Tags> {
 
 /// Apply `changes` to the file at `path`.
 pub fn write(path: &Path, changes: &[Change]) -> Result<Written> {
-    crate::inplace::recover(path).map_err(Error::InPlace)?;
+    let _guard = crate::inplace::begin(path)?;
+    write_locked(path, changes)
+}
+
+fn write_locked(path: &Path, changes: &[Change]) -> Result<Written> {
     if changes.is_empty() {
         return Ok(Written::Unchanged);
     }
@@ -205,9 +217,9 @@ pub fn write(path: &Path, changes: &[Change]) -> Result<Written> {
 /// it, or in the family's default system when none does. A system with no key for the name
 /// is left alone.
 pub fn set_common(path: &Path, names: &Names, name: &str, value: &str) -> Result<Written> {
-    crate::inplace::recover(path).map_err(Error::InPlace)?;
+    let _guard = crate::inplace::begin(path)?;
     let tags = read(path)?;
-    write(path, &tags.set_common(names, name, value)?)
+    write_locked(path, &tags.set_common(names, name, value)?)
 }
 
 impl Tags {

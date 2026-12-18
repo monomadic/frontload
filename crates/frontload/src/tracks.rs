@@ -40,7 +40,7 @@ pub struct Changes {
 /// ordinary copies retain those bytes. Do not use this for redaction. Removing one from a Matroska file is refused for now, because its
 /// blocks would stay in the clusters; reordering Matroska tracks only reorders their entries.
 pub fn change(path: &Path, changes: &Changes) -> Result<Written> {
-    crate::inplace::recover(path).map_err(Error::InPlace)?;
+    let _guard = crate::inplace::begin(path)?;
     validate_changes(changes)?;
     if is_matroska(path)? { change_mkv(path, changes) } else { change_mp4(path, changes) }
 }

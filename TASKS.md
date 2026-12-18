@@ -21,7 +21,7 @@
 - [x] Extract shared MP4 box, layout and editing code from chapters and tags. Split subtitle conversion and container logic.
 - [x] Preserve structured errors and source chains across modules.
 - [x] Plan combined edits with write method, temporary space, bytes changed, warnings and remaining reserve.
-- [ ] Coordinate simultaneous editors across applications and test interrupted network writes.
+- [x] Coordinate simultaneous editors across applications and test interrupted network writes.
 - [ ] Compare track packets directly and benchmark streaming verification for long files.
 - [ ] Expand independent fixtures from cameras, phones, QuickTime, Resolve, FFmpeg and MKVToolNix. Cover unknown vendor boxes, 4 GiB offsets, mixed edits and repeated generations.
 - [ ] Measure NAS folder scans, metadata reads, first seek, edit costs, copy throughput and peak verification memory.

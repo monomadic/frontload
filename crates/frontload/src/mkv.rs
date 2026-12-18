@@ -118,7 +118,7 @@ pub(crate) fn plan_and_write(mkv: &fastmkv::Mkv) -> std::result::Result<Option<i
     if plan.is_empty() {
         return Ok(None);
     }
-    match write_plan(&plan) {
+    match write_locked(&plan) {
         Ok(m) => Ok(Some(m)),
         Err(inplace::Error::NeedsCopy) => Err(Planned::NeedsCopy),
         Err(e) => Err(Planned::InPlace(e)),
@@ -126,6 +126,11 @@ pub(crate) fn plan_and_write(mkv: &fastmkv::Mkv) -> std::result::Result<Option<i
 }
 
 pub fn write_plan(plan: &edit::Plan) -> std::result::Result<inplace::Method, inplace::Error> {
+    let _guard = inplace::begin(&plan.path)?;
+    write_locked(plan)
+}
+
+fn write_locked(plan: &edit::Plan) -> std::result::Result<inplace::Method, inplace::Error> {
     if plan.new_len != plan.old_len {
         return Err(inplace::Error::NeedsCopy);
     }

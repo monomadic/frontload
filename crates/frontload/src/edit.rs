@@ -77,7 +77,7 @@ impl Changes {
 
     /// Read metadata and plan without writing media. Resolve pending journals first.
     pub fn plan(&self, path: &Path) -> Result<Plan> {
-        inplace::recover(path).map_err(Error::InPlace)?;
+        let _guard = inplace::begin(path)?;
         tracks::validate_changes(&self.tracks)?;
         let id = identity(path)?;
         let mut warnings = Vec::new();
@@ -146,7 +146,7 @@ fn void_after(file: &fastmkv::Mkv, plan: &fastmkv::Plan) -> u64 {
 impl Plan {
     pub fn apply(self) -> Result<Written> {
         let path = &self.path;
-        inplace::recover(path).map_err(Error::InPlace)?;
+        let _guard = inplace::begin(path)?;
         if identity(path)? != self.identity {
             return Err(Error::InPlace(inplace::Error::Changed { offset: 0 }));
         }
