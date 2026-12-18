@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.svg" alt="frontload: index first, room to spare" width="100%"></p>
+
 # frontload
 
 One codebase for reading and writing MKV, WebM, MP4 and MOV, with the index and spare room

@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="frontload: one codebase for MKV, WebM, MP4 and MOV, with the index and spare room at the front">
+<defs>
+<linearGradient id="acc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb224"/><stop offset="1" stop-color="#ff7a1a"/></linearGradient>
+<linearGradient id="fade" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<mask id="m"><rect x="0" y="0" width="1280" height="420" fill="url(#fade)"/></mask>
+<radialGradient id="glow" cx="0.2" cy="0.72" r="0.5"><stop offset="0" stop-color="#ffb224" stop-opacity=".16"/><stop offset="1" stop-color="#ffb224" stop-opacity="0"/></radialGradient>
+<pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="10" fill="#ffb224" opacity=".28"/></pattern>
+<pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#ffffff" stroke-opacity=".035"/></pattern>
+<clipPath id="r"><rect width="1280" height="420" rx="20"/></clipPath>
+</defs>
+<g clip-path="url(#r)">
+<rect width="1280" height="420" fill="#0b0e14"/>
+<rect width="1280" height="420" fill="url(#grid)"/>
+<rect width="1280" height="420" fill="url(#glow)"/>
+
+<g transform="translate(80,72)">
+<rect width="92" height="92" rx="20" fill="#121722" stroke="#232a35" stroke-width="2"/>
+<rect x="18" y="22" width="26" height="48" rx="5" fill="url(#acc)"/>
+<rect x="50" y="22" width="10" height="48" rx="3" fill="none" stroke="#ffb224" stroke-opacity=".7" stroke-width="2" stroke-dasharray="3 3"/>
+<rect x="66" y="22" width="4" height="48" rx="2" fill="#e8ecf1" opacity=".55"/>
+<rect x="74" y="22" width="4" height="48" rx="2" fill="#e8ecf1" opacity=".3"/>
+</g>
+<text x="196" y="143" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="84" font-weight="700" letter-spacing="-3"><tspan fill="url(#acc)">front</tspan><tspan fill="#e8ecf1">load</tspan></text>
+<text x="82" y="212" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="21" fill="#7d8794">MKV <tspan fill="#3b4453">/</tspan> WebM <tspan fill="#3b4453">/</tspan> MP4 <tspan fill="#3b4453">/</tspan> MOV <tspan fill="#3b4453">—</tspan> <tspan fill="#e8ecf1">index first, room to spare.</tspan></text>
+
+<rect x="80" y="262" width="64" height="60" rx="8" fill="#1a202b" stroke="#232a35" stroke-width="2"/>
+<text x="80" y="348" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#7d8794">ftyp</text><text x="80" y="368" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#7d8794">header</text>
+<rect x="152" y="262" width="230" height="60" rx="8" fill="url(#acc)"/>
+<rect x="168" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="191" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="214" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="237" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="260" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="283" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="306" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="329" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<rect x="352" y="278" width="13" height="28" rx="2" fill="#0b0e14" opacity=".22"/>
+<text x="152" y="348" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#ffb224">moov / Cues</text><text x="152" y="368" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#7d8794">the index</text>
+<rect x="390" y="262" width="150" height="60" rx="8" fill="url(#hatch)"/><rect x="391" y="263" width="148" height="58" rx="7" fill="none" stroke="#ffb224" stroke-opacity=".75" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="390" y="348" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#ffb224">free</text><text x="390" y="368" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#7d8794">spare room</text>
+<g mask="url(#m)"><rect x="548" y="262" width="752" height="60" rx="8" fill="#141a24" stroke="#232a35" stroke-width="2"/>
+<rect x="562" y="283.0" width="6" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="574" y="277.0" width="8" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="588" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="598" y="274.0" width="22" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="626" y="283.0" width="10" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="642" y="277.0" width="6" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="654" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="664" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="674" y="280.0" width="4" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="684" y="283.0" width="8" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="698" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="708" y="280.0" width="10" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="724" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="734" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="744" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="764" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="784" y="283.0" width="10" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="800" y="277.0" width="10" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="816" y="283.0" width="8" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="830" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="840" y="283.0" width="10" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="856" y="280.0" width="6" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="868" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="878" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="888" y="277.0" width="6" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="900" y="274.0" width="22" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="928" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="948" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="958" y="277.0" width="10" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="974" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="994" y="280.0" width="4" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1004" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1014" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="1034" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1044" y="277.0" width="4" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1054" y="280.0" width="4" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1064" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="1084" y="280.0" width="10" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1100" y="274.0" width="22" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="1128" y="280.0" width="6" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1140" y="280.0" width="10" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1156" y="280.0" width="6" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1168" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1178" y="274.0" width="14" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="1198" y="274.0" width="22" height="36" rx="2" fill="#e8ecf1" opacity="0.5"/>
+<rect x="1226" y="283.0" width="4" height="18" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1236" y="280.0" width="10" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1252" y="280.0" width="10" height="24" rx="2" fill="#e8ecf1" opacity="0.2"/>
+<rect x="1268" y="277.0" width="6" height="30" rx="2" fill="#e8ecf1" opacity="0.2"/>
+</g>
+<g mask="url(#m)"><text x="548" y="348" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#e8ecf1">mdat / Clusters</text><text x="548" y="368" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#7d8794">media, byte for byte</text></g>
+<path d="M80 248v8M80 252H540M540 248v8" stroke="#ffb224" stroke-opacity=".6" stroke-width="2" fill="none"/>
+<text x="80" y="240" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" fill="#ffb224" opacity=".85">offset 0  ·  everything a player needs, in the first read</text>
+</g><rect x="1" y="1" width="1278" height="418" rx="19" fill="none" stroke="#232a35" stroke-width="2"/></svg>
