@@ -40,6 +40,7 @@ pub struct Changes {
 /// a later copy drops them. Removing one from a Matroska file is refused for now, because its
 /// blocks would stay in the clusters; reordering Matroska tracks only reorders their entries.
 pub fn change(path: &Path, changes: &Changes) -> Result<Written> {
+    crate::inplace::recover(path).map_err(Error::InPlace)?;
     if let Some(order) = &changes.order {
         let mut seen = order.clone();
         seen.sort_unstable();

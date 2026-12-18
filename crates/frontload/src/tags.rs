@@ -186,6 +186,7 @@ pub fn read(path: &Path) -> Result<Tags> {
 
 /// Apply `changes` to the file at `path`.
 pub fn write(path: &Path, changes: &[Change]) -> Result<Written> {
+    crate::inplace::recover(path).map_err(Error::InPlace)?;
     if changes.is_empty() {
         return Ok(Written::Unchanged);
     }
@@ -196,6 +197,7 @@ pub fn write(path: &Path, changes: &[Change]) -> Result<Written> {
 /// it, or in the family's default system when none does. A system with no key for the name
 /// is left alone.
 pub fn set_common(path: &Path, names: &Names, name: &str, value: &str) -> Result<Written> {
+    crate::inplace::recover(path).map_err(Error::InPlace)?;
     let tags = read(path)?;
     write(path, &tags.set_common(names, name, value)?)
 }

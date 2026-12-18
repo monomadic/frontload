@@ -136,6 +136,7 @@ pub fn read(path: &Path) -> Result<Chapters> {
 
 /// Write `chapters` to the file at `path`, in place of any it has. No editions removes them.
 pub fn write(path: &Path, chapters: &Chapters) -> Result<Written> {
+    crate::inplace::recover(path).map_err(Error::InPlace)?;
     if is_matroska(path)? { write_mkv(path, chapters) } else { write_mp4(path, chapters) }
 }
 

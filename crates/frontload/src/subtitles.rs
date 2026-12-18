@@ -893,6 +893,7 @@ fn timeline(cues: &[Cue]) -> (Vec<(u32, String)>, usize) {
 /// it fits the room after the `moov`, through a checked copy when it does not. Styling timed
 /// text cannot hold is dropped from the text and counted in [`Added::markup_dropped`].
 pub fn add(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> {
+    crate::inplace::recover(path).map_err(Error::InPlace)?;
     if is_matroska(path)? {
         return add_mkv(path, subs, opts);
     }

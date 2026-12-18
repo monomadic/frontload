@@ -439,6 +439,17 @@ mod tests {
     }
 
     #[test]
+    fn public_tag_edit_recovers_before_parsing() {
+        let (p, _) = file("public-edit");
+        let original = b"\x00\x00\x00\x08moov";
+        fs::write(&p, original).unwrap();
+        write_with(&p, &[Patch::new(0, vec![255; 8])], Some(Method::Journal), Some(Stop::HalfPatch)).unwrap();
+        crate::tags::set_common(&p, &Default::default(), "title", "Recovered").unwrap();
+        assert!(!journal_path(&p).exists());
+        assert!(fs::read(&p).unwrap().windows(9).any(|w| w == b"Recovered"));
+    }
+
+    #[test]
     fn a_clean_write_lands_by_either_method() {
         for method in [None, Some(Method::Journal)] {
             let (p, data) = file(&format!("clean-{method:?}"));

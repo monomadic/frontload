@@ -2,7 +2,7 @@
 
 ## P0 — Preservation
 
-- [ ] Recover before parsing and planning mutations, including copy fallback. Test interrupted public edits.
+- [x] Recover before parsing and planning mutations, including copy fallback. Test interrupted public edits.
 - [ ] Bind journals to file identity and validate recovery bytes. Refuse same-length replacements.
 - [ ] Apply verification exceptions before truncating diagnostics. Test more than 32 differences.
 - [ ] Reject removal of every track. Verify the source stays intact.
