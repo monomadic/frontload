@@ -37,7 +37,7 @@ pub struct Changes {
 /// checked copy renamed over it.
 ///
 /// Removing a track from an MP4 leaves its samples in the `mdat` with nothing pointing at them;
-/// a later copy drops them. Removing one from a Matroska file is refused for now, because its
+/// ordinary copies retain those bytes. Do not use this for redaction. Removing one from a Matroska file is refused for now, because its
 /// blocks would stay in the clusters; reordering Matroska tracks only reorders their entries.
 pub fn change(path: &Path, changes: &Changes) -> Result<Written> {
     crate::inplace::recover(path).map_err(Error::InPlace)?;

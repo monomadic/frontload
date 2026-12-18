@@ -218,3 +218,24 @@ fn removing_every_track_leaves_source_untouched() {
     assert!(matches!(change(&p, &Changes { order: Some(vec![]), ..Default::default() }), Err(Error::Unsupported(_))));
     assert_eq!(before, std::fs::read(&p).unwrap());
 }
+
+#[test]
+fn removed_samples_survive_ordinary_copy() {
+    use frontload::tracks::{Changes, change};
+    let p = temp("retain.mp4");
+    let out = temp("retain-copy.mp4");
+    let mut w = mp4::Writer::new(rw(&p), WriterOptions::new(Brand::Mp4), mp4::Plan::new(2, 2)).unwrap();
+    let a = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+    let b = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+    let marker = b"unreferenced second track payload";
+    w.write_sample(a, sample(0)).unwrap();
+    w.write_sample(b, WriteSample { data: marker, ..sample(0) }).unwrap();
+    w.finish().unwrap();
+
+    change(&p, &Changes { order: Some(vec![0]), ..Default::default() }).unwrap();
+    mp4::copy::copy(&p, &out, Default::default()).unwrap();
+    for file in [p, out] {
+        assert_eq!(frontload::verify::packets(&file).unwrap().len(), 1);
+        assert!(std::fs::read(file).unwrap().windows(marker.len()).any(|w| w == marker));
+    }
+}

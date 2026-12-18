@@ -51,7 +51,8 @@ SubRip, WebVTT or ASS in an MKV, through a checked copy whose clusters gain the 
 their ends.
 
 `frontload::tracks` sets any track's language, name, default and forced flags, reorders tracks,
-and removes them from MP4 and MOV, all in one write that never touches the media.
+and removes them from MP4 and MOV, all in one write that never touches the media. **Removal is logical.** The original samples
+remain recoverable in the file and in ordinary copies. Do not use track removal for redaction.
 
 `frontload::repair` diagnoses and repairs Matroska, MP4 and MOV files. Safe fixes (unknown Segment and cluster
 sizes, a missing duration, a missing index) are always made; salvage fixes (a file cut short,
