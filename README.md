@@ -51,7 +51,12 @@ SubRip, WebVTT or ASS in an MKV, through a checked copy whose clusters gain the 
 their ends.
 
 `frontload::tracks` sets any track's language, name, default and forced flags, reorders tracks,
-and removes them from MP4 and MOV, all in one write that never touches the media. Every write recovers first, and `check`
+and removes them from MP4 and MOV, all in one write that never touches the media.
+
+`frontload::repair` diagnoses and repairs Matroska files. Safe fixes (unknown Segment and cluster
+sizes, a missing duration, a missing index) are always made; salvage fixes (a file cut short,
+damaged stretches, clusters whose checksum fails) keep every complete block and are made only
+when asked. The repaired file is written in the policy layout and its packets checked. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
