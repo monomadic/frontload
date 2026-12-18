@@ -136,14 +136,14 @@ pub enum Written {
 pub enum Error {
     Io(std::io::Error),
     /// The file is not one this layer reads, or is damaged.
-    Malformed(String),
+    Malformed(crate::Cause),
     /// A change this layer cannot make, such as a key the system cannot spell or a system the
     /// file's container does not hold.
-    Unsupported(String),
+    Unsupported(crate::Cause),
     /// Writing in place failed. The file is as it was, or its journal restores it.
     InPlace(inplace::Error),
     /// The copy could not be made. The file is as it was.
-    Copy(String),
+    Copy(crate::Cause),
 }
 
 impl std::fmt::Display for Error {
@@ -158,7 +158,15 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::InPlace(e) => Some(e),
+            Self::Malformed(e) | Self::Unsupported(e) | Self::Copy(e) => Some(e.as_ref()),
+        }
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -169,7 +177,7 @@ impl From<std::io::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) fn unsupported<T>(why: impl Into<String>) -> Result<T> {
-    Err(Error::Unsupported(why.into()))
+    Err(Error::Unsupported(why.into().into()))
 }
 
 fn is_matroska(path: &Path) -> Result<bool> {
@@ -305,7 +313,7 @@ impl Names {
 // ---- Matroska -------------------------------------------------------------------------------
 
 fn read_mkv(path: &Path) -> Result<Tags> {
-    let md = fastmkv::read(path).map_err(|e| Error::Malformed(e.to_string()))?;
+    let md = fastmkv::read(path).map_err(|e| Error::Malformed(e.into()))?;
     let mut tags = Vec::new();
     for at in &md.tags {
         for tag in at.tags.tags() {
@@ -346,7 +354,7 @@ fn simple(s: &fastmkv::SimpleTag, scope: Scope) -> Tag {
 }
 
 fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
-    let mut mkv = fastmkv::open(path).map_err(|e| Error::Unsupported(e.to_string()))?;
+    let mut mkv = fastmkv::open(path).map_err(|e| Error::Unsupported(e.into()))?;
     for c in changes {
         let r = match c {
             Change::Set { system: System::Matroska, scope: Scope::File, key, value: Value::Text(v) } => mkv.set(key, v),
@@ -357,21 +365,21 @@ fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
             }
             Change::Set { system, .. } | Change::Remove { system, .. } => return unsupported(format!("a Matroska file has no {system:?} tags")),
         };
-        r.map_err(|e| Error::Unsupported(e.to_string()))?;
+        r.map_err(|e| Error::Unsupported(e.into()))?;
     }
     match crate::mkv::plan_and_write(&mkv) {
         Ok(None) => Ok(Written::Unchanged),
         Ok(Some(m)) => Ok(Written::InPlace(m)),
         Err(crate::mkv::Planned::NeedsCopy) => {
             replace_with_copy(path, |tmp| {
-                mkv.reseat(tmp, fastmkv::Padding::default()).map_err(|e| e.to_string())?;
-                let c = crate::verify::verify_except(path, tmp, &|p| p == "Tags" || p.starts_with("Tags/")).map_err(|e| e.to_string())?;
-                if c.lossless() { Ok(()) } else { Err(format!("the copy lost {:?}", c.differences)) }
+                mkv.reseat(tmp, fastmkv::Padding::default()).map_err(crate::Cause::from)?;
+                let c = crate::verify::verify_except(path, tmp, &|p| p == "Tags" || p.starts_with("Tags/")).map_err(crate::Cause::from)?;
+                if c.lossless() { Ok(()) } else { Err(format!("the copy lost {:?}", c.differences).into()) }
             })?;
             Ok(Written::Copied)
         }
         Err(crate::mkv::Planned::InPlace(e)) => Err(Error::InPlace(e)),
-        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.to_string())),
+        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.into())),
     }
 }
 
@@ -379,7 +387,7 @@ fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
 
 /// Make a copy with `make`, which must write and check it, then rename it over `path`. The
 /// copy is deleted if anything fails, and `path` is left as it was.
-pub(crate) fn replace_with_copy(path: &Path, make: impl FnOnce(&Path) -> std::result::Result<(), String>) -> Result<()> {
+pub(crate) fn replace_with_copy(path: &Path, make: impl FnOnce(&Path) -> std::result::Result<(), crate::Cause>) -> Result<()> {
     let stage = inplace::Stage::beside(path)?;
     make(&stage.path).map_err(Error::Copy)?;
     inplace::validate_container(&stage.path)?;

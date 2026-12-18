@@ -58,9 +58,9 @@ pub enum Error {
     /// Reading or writing failed. No copy is left behind.
     Io(io::Error),
     /// The source is not an MP4 or MOV file this code can read.
-    Malformed(String),
+    Malformed(crate::Cause),
     /// The file holds something a copy could not keep correct. Nothing was written.
-    Refused(String),
+    Refused(crate::Cause),
     /// The copy was written but lost something, so it was deleted.
     NotLossless(Box<Comparison>),
 }
@@ -76,7 +76,15 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Malformed(e) | Self::Refused(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
@@ -87,11 +95,11 @@ impl From<io::Error> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 fn malformed<T>(why: impl Into<String>) -> Result<T> {
-    Err(Error::Malformed(why.into()))
+    Err(Error::Malformed(why.into().into()))
 }
 
 fn refused<T>(why: impl Into<String>) -> Result<T> {
-    Err(Error::Refused(why.into()))
+    Err(Error::Refused(why.into().into()))
 }
 
 /// A box's type, header length and whole length, read from the front of `b`. `rest` is how far
@@ -414,7 +422,7 @@ pub(crate) fn copy_edited(src: &Path, dst: &Path, opts: Options, edit: Option<Mo
     let out = OpenOptions::new().write(true).create_new(true).open(dst)?;
     let written = write_copy(&mut f, out, ftyp, &moov_bytes, room, &carried);
     let kept = written.and_then(|()| {
-        let c = verify_except(src, dst, &|path| changed(path) || (fragmented && rebuilt(path))).map_err(|e| Error::Malformed(e.to_string()))?;
+        let c = verify_except(src, dst, &|path| changed(path) || (fragmented && rebuilt(path))).map_err(|e| Error::Malformed(e.into()))?;
         if c.lossless() { Ok(()) } else { Err(Error::NotLossless(Box::new(c))) }
     });
     if let Err(e) = kept {
@@ -499,7 +507,7 @@ fn track_id(trak: &mut Node) -> Option<u32> {
 
 /// Index every track's samples, wherever its fragments put them, in its own `stbl`.
 fn defragment(f: &File, tree: &mut Vec<Node>) -> Result<()> {
-    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.to_string()))?;
+    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.into()))?;
     if m.tracks.iter().any(|t| t.pcm_chunked) {
         return refused("a track of uncompressed audio is read a chunk at a time, so its samples cannot be indexed one by one");
     }
@@ -542,7 +550,7 @@ fn rebuild_stbl(trak: &mut Node, t: &craft_media::isobmff::Track) -> Result<u64>
     let mut durations: Vec<u64> = Vec::with_capacity(s.len());
     for (i, x) in s.iter().enumerate() {
         let d = match s.get(i + 1) {
-            Some(n) => u64::try_from(n.dts - x.dts).map_err(|_| Error::Refused(format!("track {} goes back in decode time", t.id)))?,
+            Some(n) => u64::try_from(n.dts - x.dts).map_err(|_| Error::Refused(format!("track {} goes back in decode time", t.id).into()))?,
             None => u64::from(x.duration),
         };
         if d > u64::from(u32::MAX) {
@@ -773,7 +781,7 @@ fn hev1_self_contained(entry: &[u8]) -> bool {
 /// The `moov` body with the safe repairs made, and with every track's samples cut to those
 /// inside the first `present` bytes of the file when `present` is given (a salvage).
 pub(crate) fn repair_moov(f: &File, body: &[u8], present: Option<u64>, retag_hev1: bool) -> Result<(Vec<u8>, MoovRepairs)> {
-    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.to_string()))?;
+    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.into()))?;
     let mut tree = parse_children(body)?;
     let mut done = MoovRepairs::default();
     let mut movie = 0u64;

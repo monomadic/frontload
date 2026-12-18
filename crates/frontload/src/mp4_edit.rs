@@ -106,8 +106,8 @@ pub(crate) fn place(path: &Path, plan: Planner<'_>) -> Result<Written> {
     // Room for the edit, and the usual room after it for edits to come.
     let room = crate::mp4::DEFAULT_METADATA_ROOM.saturating_add(needed);
     replace_with_copy(path, |tmp| {
-        crate::mp4::copy::copy(path, tmp, crate::mp4::copy::Options { room }).map_err(|e| e.to_string())?;
-        match place_in_room(tmp, plan).map_err(|e| e.to_string())? {
+        crate::mp4::copy::copy(path, tmp, crate::mp4::copy::Options { room }).map_err(crate::Cause::from)?;
+        match place_in_room(tmp, plan).map_err(crate::Cause::from)? {
             Ok(_) => Ok(()),
             Err(_) => Err("the edit does not fit even the copy's room".into()),
         }

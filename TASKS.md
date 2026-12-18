@@ -19,7 +19,7 @@
 ## P2 — Architecture and coverage
 
 - [x] Extract shared MP4 box, layout and editing code from chapters and tags. Split subtitle conversion and container logic.
-- [ ] Preserve structured errors and source chains across modules.
+- [x] Preserve structured errors and source chains across modules.
 - [ ] Plan combined edits with write method, temporary space, bytes changed, warnings and remaining reserve.
 - [ ] Coordinate simultaneous editors across applications and test interrupted network writes.
 - [ ] Compare track packets directly and benchmark streaming verification for long files.

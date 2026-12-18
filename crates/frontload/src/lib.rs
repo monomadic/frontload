@@ -21,18 +21,20 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+/// A nested error preserved for downcasting and source traversal.
+pub type Cause = Box<dyn std::error::Error + Send + Sync>;
+pub mod chapters;
 pub mod check;
+pub mod convert;
 pub mod inplace;
 pub mod mkv;
 pub mod mp4;
 pub mod probe;
-pub mod verify;
-pub mod tags;
-pub mod chapters;
-pub mod convert;
 pub mod repair;
 pub mod subtitles;
+pub mod tags;
 pub mod tracks;
+pub mod verify;
 
 pub use check::{Finding, Report, check};
 pub use probe::{Container, Info, probe};

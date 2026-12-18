@@ -111,24 +111,32 @@ pub struct Options {
 pub enum Error {
     Io(std::io::Error),
     /// The file is not one this version can repair.
-    Unsupported(String),
+    Unsupported(crate::Cause),
     /// The file has problems [`repair`] was not allowed to fix, or that cannot be fixed.
     NotRepaired(Vec<Problem>),
     /// The repaired copy failed its checks. Nothing was left at `out`.
-    Copy(String),
+    Copy(crate::Cause),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Io(e) => write!(f, "{e}"),
-            Error::Unsupported(s) | Error::Copy(s) => f.write_str(s),
+            Error::Unsupported(s) | Error::Copy(s) => write!(f, "{s}"),
             Error::NotRepaired(p) => write!(f, "not repaired: {p:?}"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Unsupported(e) | Self::Copy(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -176,13 +184,13 @@ pub fn repair(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
         return Err(Error::NotRepaired(refused));
     }
     if out.exists() {
-        return Err(Error::Unsupported(format!("{} exists", out.display())));
+        return Err(Error::Unsupported(format!("{} exists", out.display()).into()));
     }
     let stage = crate::inplace::Stage::beside(out)?;
     let tmp = stage.path.clone();
     let done = (|| {
         write_mkv(path, &tmp, &read)?;
-        crate::mkv::copy::copy(&tmp, out, crate::mkv::copy::Options::default()).map_err(|e| Error::Copy(e.to_string()))
+        crate::mkv::copy::copy(&tmp, out, crate::mkv::copy::Options::default()).map_err(|e| Error::Copy(e.into()))
     })();
     done?;
     Ok(Repaired { fixed: read.problems, blocks_kept: read.blocks_kept, blocks_lost: read.blocks_lost })
@@ -330,7 +338,7 @@ fn read_mkv(path: &Path) -> Result<Scan> {
             // The old index is rebuilt by the copy; Voids are room the copy lays out afresh.
             if !matches!(h.id, ebml::SEEK_HEAD | ebml::CUES | ebml::VOID) {
                 if size > MAX_ELEMENT {
-                    return Err(Error::Unsupported(format!("the element at {pos} is {size} bytes")));
+                    return Err(Error::Unsupported(format!("the element at {pos} is {size} bytes").into()));
                 }
                 r.elements.push((h.id, pos, end - pos));
             }
@@ -536,7 +544,7 @@ fn write_mkv(path: &Path, tmp: &Path, r: &Scan) -> Result<()> {
         if let Some((at, len)) = c.whole {
             let mut s = read_upto(&mut src, at, len)?;
             if (s.len() as u64) != len {
-                return Err(Error::Copy(format!("the cluster at {} could not be read", c.at)));
+                return Err(Error::Copy(format!("the cluster at {} could not be read", c.at).into()));
             }
             put(&mut out, &std::mem::take(&mut s))?;
             continue;
@@ -632,7 +640,7 @@ fn read_mp4(path: &Path) -> Result<Mp4Scan> {
     } else if first_mdat.is_some_and(|m| m < moov_at) {
         r.problems.push(Problem::new(Kind::IndexAtEnd));
     }
-    let m = craft_media::isobmff::open(&f).map_err(|e| Error::Unsupported(e.to_string()))?;
+    let m = craft_media::isobmff::open(&f).map_err(|e| Error::Unsupported(e.into()))?;
     r.samples = m.tracks.iter().map(|t| t.samples.len() as u64).sum();
     // Samples of different tracks that claim the same bytes.
     let mut spans: Vec<(u64, u64)> =
@@ -644,7 +652,7 @@ fn read_mp4(path: &Path) -> Result<Mp4Scan> {
     if !fragmented {
         let raw = read_upto(&mut f, moov_at, moov_len)?;
         let hl = box_header(&raw).map_or(8, |h| h.1);
-        let (hev1, durations) = crate::mp4::copy::moov_findings(&f, &raw[hl..]).map_err(|e| Error::Unsupported(e.to_string()))?;
+        let (hev1, durations) = crate::mp4::copy::moov_findings(&f, &raw[hl..]).map_err(|e| Error::Unsupported(e.into()))?;
         if hev1 {
             r.problems.push(Problem::new(Kind::Hev1Tag));
         }
@@ -672,9 +680,9 @@ fn repair_mp4(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
         return Err(Error::NotRepaired(refused));
     }
     if out.exists() {
-        return Err(Error::Unsupported(format!("{} exists", out.display())));
+        return Err(Error::Unsupported(format!("{} exists", out.display()).into()));
     }
-    let copy_err = |e: crate::mp4::copy::Error| Error::Copy(e.to_string());
+    let copy_err = |e: crate::mp4::copy::Error| Error::Copy(e.into());
     let salvage_needed = scan.problems.iter().any(|p| p.class == Class::Salvage);
     if !salvage_needed {
         let f = File::open(path)?;

@@ -253,3 +253,15 @@ fn edits_normalize_tail_headers_and_replenish_small_reserves() {
     assert_eq!(tags::write(&small, &[text(System::Ilst, "©nam", "grow")]).unwrap(), Written::Copied);
     assert!(frontload::check(&small).unwrap().ok());
 }
+
+#[test]
+fn edit_errors_keep_typed_causes() {
+    use std::error::Error as _;
+    let p = temp("missing-source.mp4");
+    let err = tags::set_common(&p, &Names::default(), "title", "x").unwrap_err();
+    let io = err.source().unwrap().downcast_ref::<std::io::Error>().unwrap();
+    assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+    std::fs::write(&p, b"not a container").unwrap();
+    let err = frontload::chapters::read(&p).unwrap_err();
+    assert!(err.source().unwrap().is::<frontload::mp4::Error>());
+}

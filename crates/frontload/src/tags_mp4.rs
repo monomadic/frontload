@@ -451,9 +451,9 @@ pub(super) fn write(path: &Path, changes: &[Change]) -> Result<Written> {
         return Ok(Written::InPlace(method));
     }
     drop(f);
-    let edit = |b: &[u8]| edit_moov(b, changes, family).map_err(|e| mp4_copy::Error::Refused(e.to_string()));
+    let edit = |b: &[u8]| edit_moov(b, changes, family).map_err(|e| mp4_copy::Error::Refused(e.into()));
     super::replace_with_copy(path, |tmp| {
-        mp4_copy::copy_edited(path, tmp, mp4_copy::Options::default(), Some(&edit), &tag_path).map(|_| ()).map_err(|e| e.to_string())
+        mp4_copy::copy_edited(path, tmp, mp4_copy::Options::default(), Some(&edit), &tag_path).map(|_| ()).map_err(crate::Cause::from)
     })?;
     Ok(Written::Copied)
 }

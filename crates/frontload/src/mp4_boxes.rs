@@ -3,7 +3,7 @@ use crate::tags::{Error, Family, Result, unsupported};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 pub(crate) fn malformed<T>(why: impl Into<String>) -> Result<T> {
-    Err(Error::Malformed(why.into()))
+    Err(Error::Malformed(why.into().into()))
 }
 
 // ---- Boxes ----------------------------------------------------------------------------------

@@ -106,13 +106,13 @@ fn is_matroska(path: &Path) -> Result<bool> {
 /// The chapters of the file at `path`.
 pub fn read(path: &Path) -> Result<Chapters> {
     if is_matroska(path)? {
-        let f = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.to_string()))?;
+        let f = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
         let found_in = if f.chapters.is_empty() { Vec::new() } else { vec![Source::Matroska] };
         return Ok(Chapters { editions: f.chapters, found_in });
     }
     let file = File::open(path)?;
-    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.to_string()))?;
-    let marks = m.read_chapters(&file).map_err(|e| Error::Malformed(e.to_string()))?;
+    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
+    let marks = m.read_chapters(&file).map_err(|e| Error::Malformed(e.into()))?;
     let mut found_in = Vec::new();
     let has_track = m.tracks.iter().any(|t| t.references.iter().any(|(k, _)| k == b"chap"));
     if has_track && !marks.is_empty() {
@@ -233,7 +233,7 @@ pub fn matroska_body(editions: &[Edition]) -> Vec<u8> {
 
 fn write_mkv(path: &Path, chapters: &Chapters) -> Result<Written> {
     let body = (!chapters.editions.is_empty()).then(|| matroska_body(&chapters.editions));
-    let refused = |e: fastmkv::Error| Error::Unsupported(e.to_string());
+    let refused = |e: fastmkv::Error| Error::Unsupported(e.into());
     let mut mkv = fastmkv::open(path).map_err(refused)?;
     mkv.set_chapters(body.clone()).map_err(refused)?;
     match crate::mkv::plan_and_write(&mkv) {
@@ -242,17 +242,17 @@ fn write_mkv(path: &Path, chapters: &Chapters) -> Result<Written> {
         Err(crate::mkv::Planned::NeedsCopy) => {
             replace_with_copy(path, |tmp| {
                 // Copy with fresh room, then make the change in the copy, which nothing reads yet.
-                mkv.reseat(tmp, fastmkv::Padding::default()).map_err(|e| e.to_string())?;
-                let mut copy = fastmkv::open(tmp).map_err(|e| e.to_string())?;
-                copy.set_chapters(body).map_err(|e| e.to_string())?;
-                copy.plan().and_then(|p| p.apply()).map_err(|e| e.to_string())?;
-                let c = crate::verify::verify_except(path, tmp, &|p| p == "Chapters" || p.starts_with("Chapters/")).map_err(|e| e.to_string())?;
-                if c.lossless() { Ok(()) } else { Err(format!("the copy lost {:?}", c.differences)) }
+                mkv.reseat(tmp, fastmkv::Padding::default()).map_err(crate::Cause::from)?;
+                let mut copy = fastmkv::open(tmp).map_err(crate::Cause::from)?;
+                copy.set_chapters(body).map_err(crate::Cause::from)?;
+                copy.plan().and_then(|p| p.apply()).map_err(crate::Cause::from)?;
+                let c = crate::verify::verify_except(path, tmp, &|p| p == "Chapters" || p.starts_with("Chapters/")).map_err(crate::Cause::from)?;
+                if c.lossless() { Ok(()) } else { Err(format!("the copy lost {:?}", c.differences).into()) }
             })?;
             Ok(Written::Copied)
         }
         Err(crate::mkv::Planned::InPlace(e)) => Err(Error::InPlace(e)),
-        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.to_string())),
+        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.into())),
     }
 }
 
@@ -420,10 +420,10 @@ fn plan_mp4(moov_body: &[u8], chapters: &Chapters, family: Family, wide: bool) -
     }
     let marks = chapters.marks();
     if marks.len() > MAX_MP4_CHAPTERS {
-        return Err(Error::Unsupported(format!("an MP4 holds at most {MAX_MP4_CHAPTERS} chapters")));
+        return Err(Error::Unsupported(format!("an MP4 holds at most {MAX_MP4_CHAPTERS} chapters").into()));
     }
     if let Some(m) = marks.iter().find(|m| m.title.len() > MAX_MP4_TITLE_BYTES) {
-        return Err(Error::Unsupported(format!("the title {:?} is longer than the {MAX_MP4_TITLE_BYTES} bytes an MP4 holds", m.title)));
+        return Err(Error::Unsupported(format!("the title {:?} is longer than the {MAX_MP4_TITLE_BYTES} bytes an MP4 holds", m.title).into()));
     }
     if marks.windows(2).any(|w| w[1].start_ns <= w[0].start_ns) {
         return Err(Error::Unsupported("chapter starts must increase".into()));
@@ -434,7 +434,7 @@ fn plan_mp4(moov_body: &[u8], chapters: &Chapters, family: Family, wide: bool) -
     if duration > 0
         && let Some(m) = marks.iter().find(|m| movie(m.start_ns) >= duration)
     {
-        return Err(Error::Unsupported(format!("the chapter {:?} starts after the end", m.title)));
+        return Err(Error::Unsupported(format!("the chapter {:?} starts after the end", m.title).into()));
     }
     let titles: Vec<String> = marks.iter().map(|m| m.title.clone()).collect();
     // A chapter track needs a video or audio track to name it; without one, chpl alone carries

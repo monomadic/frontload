@@ -48,7 +48,7 @@ pub enum Error {
     /// fastmkv will not copy this file, and says why. Nothing was written.
     Refused(fastmkv::Error),
     /// The media could not be read to build `Cues`.
-    Unreadable(String),
+    Unreadable(crate::Cause),
     /// The copy was written but lost something, so it was deleted.
     NotLossless(Box<Comparison>),
 }
@@ -64,7 +64,16 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Refused(e) => Some(e),
+            Self::Unreadable(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -84,7 +93,7 @@ pub fn copy(src: &Path, dst: &Path, opts: Options) -> Result<Report, Error> {
         fastmkv::Error::Io(e) => Error::Io(e),
         other => Error::Refused(other),
     })?;
-    let kept = verify(src, dst).map_err(|e| Error::Unreadable(e.to_string())).and_then(|c| {
+    let kept = verify(src, dst).map_err(|e| Error::Unreadable(e.into())).and_then(|c| {
         // A Cues element the source lacked is an addition, never a loss.
         if c.lossless() { Ok(()) } else { Err(Error::NotLossless(Box::new(c))) }
     });
@@ -97,13 +106,13 @@ pub fn copy(src: &Path, dst: &Path, opts: Options) -> Result<Report, Error> {
 
 /// The first keyframe of each cued track in each cluster.
 fn cue_points(src: &Path, clusters: &[u64]) -> Result<Vec<CuePoint>, Error> {
-    let mut d = Demuxer::new(File::open(src)?).map_err(|e| Error::Unreadable(e.to_string()))?;
+    let mut d = Demuxer::new(File::open(src)?).map_err(|e| Error::Unreadable(e.into()))?;
     let tracks: Vec<(u64, TrackKind)> = d.tracks().iter().map(|t| (t.number, t.kind)).collect();
     let video = tracks.iter().any(|t| t.1 == TrackKind::Video);
     let cued = |i: usize| tracks.get(i).is_some_and(|t| !video || t.1 == TrackKind::Video);
     let mut points: Vec<CuePoint> = Vec::new();
     let mut seen: Vec<(u64, u64)> = Vec::new();
-    while let Some(p) = d.next_packet().map_err(|e| Error::Unreadable(e.to_string()))? {
+    while let Some(p) = d.next_packet().map_err(|e| Error::Unreadable(e.into()))? {
         if !p.keyframe || !cued(p.track) || p.pts < 0 {
             continue;
         }

@@ -66,7 +66,7 @@ fn mp4_format(entry: &str) -> Format {
 /// Every subtitle track of the file at `path`.
 pub fn tracks(path: &Path) -> Result<Vec<Track>> {
     if is_matroska(path)? {
-        let f = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.to_string()))?;
+        let f = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
         return Ok(f
             .tracks
             .iter()
@@ -85,7 +85,7 @@ pub fn tracks(path: &Path) -> Result<Vec<Track>> {
             .collect());
     }
     let file = File::open(path)?;
-    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.to_string()))?;
+    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
     let chapter_ids: Vec<u32> =
         m.tracks.iter().flat_map(|t| &t.references).filter(|(k, _)| k == b"chap").flat_map(|(_, ids)| ids.iter().copied()).collect();
     Ok(m.tracks
@@ -115,11 +115,11 @@ pub fn read(path: &Path, index: usize) -> Result<Subtitles> {
 
 fn read_mkv(path: &Path, index: usize) -> Result<Subtitles> {
     use craft_media::matroska::{Codec, Demuxer};
-    let mut d = Demuxer::new(File::open(path)?).map_err(|e| Error::Malformed(e.to_string()))?;
-    let Some(t) = d.tracks().get(index).cloned() else { return Err(Error::Unsupported(format!("there is no track {index}"))) };
+    let mut d = Demuxer::new(File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
+    let Some(t) = d.tracks().get(index).cloned() else { return Err(Error::Unsupported(format!("there is no track {index}").into())) };
     let format = mkv_format(&t);
     if !format.is_text() {
-        return Err(Error::Unsupported(format!("{format:?} subtitles have no text to read")));
+        return Err(Error::Unsupported(format!("{format:?} subtitles have no text to read").into()));
     }
     let header = match &t.codec {
         Codec::Ass { header, .. } => Some(String::from_utf8_lossy(header).trim_end_matches('\0').trim_end().to_string()),
@@ -135,7 +135,7 @@ fn read_mkv(path: &Path, index: usize) -> Result<Subtitles> {
         _ => Vec::new(),
     };
     let mut cues: Vec<(u64, Cue)> = Vec::new();
-    while let Some(p) = d.next_packet().map_err(|e| Error::Malformed(e.to_string()))? {
+    while let Some(p) = d.next_packet().map_err(|e| Error::Malformed(e.into()))? {
         if p.track != index {
             continue;
         }
@@ -196,12 +196,12 @@ fn fill_ends(cues: &mut [Cue]) {
 
 fn read_mp4(path: &Path, index: usize) -> Result<Subtitles> {
     let file = File::open(path)?;
-    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.to_string()))?;
-    let Some(t) = m.tracks.get(index) else { return Err(Error::Unsupported(format!("there is no track {index}"))) };
+    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
+    let Some(t) = m.tracks.get(index) else { return Err(Error::Unsupported(format!("there is no track {index}").into())) };
     let entry = t.entries.first().map(|e| e.format.to_string()).unwrap_or_default();
     let format = mp4_format(&entry);
     if !format.is_text() {
-        return Err(Error::Unsupported(format!("{format:?} subtitles have no text to read")));
+        return Err(Error::Unsupported(format!("{format:?} subtitles have no text to read").into()));
     }
     let ts = u128::from(t.timescale.max(1));
     // The first edit that shows media says where the track's time starts.
@@ -209,7 +209,7 @@ fn read_mp4(path: &Path, index: usize) -> Result<Subtitles> {
     let ns = |v: i64| (u128::from(u64::try_from(v.saturating_sub(shift)).unwrap_or(0)) * 1_000_000_000 / ts) as u64;
     let mut cues = Vec::new();
     for (i, s) in t.samples.iter().enumerate() {
-        let data = m.read_sample(&file, index, i).map_err(|e| Error::Malformed(e.to_string()))?;
+        let data = m.read_sample(&file, index, i).map_err(|e| Error::Malformed(e.into()))?;
         let (start, end) = (ns(s.pts), ns(s.pts + i64::from(s.duration)));
         match format {
             Format::WebVtt => cues.extend(wvtt_cues(&data, start, end)),
@@ -251,7 +251,9 @@ fn wvtt_cues(data: &[u8], start: u64, end: u64) -> Vec<Cue> {
 /// its extension names, converting the markup when it differs from the track's.
 pub fn extract(path: &Path, index: usize, out: &Path) -> Result<()> {
     let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let Some(format) = Format::from_extension(ext) else { return Err(Error::Unsupported(format!("no subtitle format has the extension {ext:?}"))) };
+    let Some(format) = Format::from_extension(ext) else {
+        return Err(Error::Unsupported(format!("no subtitle format has the extension {ext:?}").into()));
+    };
     let text = read(path, index)?.convert(format).render()?;
     std::fs::write(out, text)?;
     Ok(())
@@ -346,7 +348,7 @@ pub fn add(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
     }
     let lang = match opts.language.as_deref() {
         None => 0x55C4,
-        Some(l) => pack_language(l).ok_or_else(|| Error::Unsupported(format!("{l:?} is not an ISO 639-2 code")))?,
+        Some(l) => pack_language(l).ok_or_else(|| Error::Unsupported(format!("{l:?} is not an ISO 639-2 code").into()))?,
     };
     if let Some(n) = &opts.name
         && n.len() > 255
@@ -362,7 +364,7 @@ pub fn add(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
     };
     let markup_dropped = subs.cues.iter().filter(|c| styled(&c.text)).count();
     if let Some(c) = plain.cues.iter().find(|c| c.text.len() > usize::from(u16::MAX)) {
-        return Err(Error::Unsupported(format!("a cue at {} ns is longer than timed text holds", c.start_ns)));
+        return Err(Error::Unsupported(format!("a cue at {} ns is longer than timed text holds", c.start_ns).into()));
     }
     let (samples, overlaps_joined) = timeline(&plain.cues);
     let id = std::cell::Cell::new(0u64);
@@ -535,10 +537,10 @@ fn matroska_form(subs: &Subtitles) -> (&'static str, Option<Vec<u8>>, Vec<fastmk
 fn add_mkv(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> {
     use fastmkv::ebml::element_min;
     if !subs.format.is_text() {
-        return Err(Error::Unsupported(format!("{:?} subtitles have no text to add", subs.format)));
+        return Err(Error::Unsupported(format!("{:?} subtitles have no text to add", subs.format).into()));
     }
-    let before = crate::verify::packets(path).map_err(|e| Error::Malformed(e.to_string()))?;
-    let tracks = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.to_string()))?.tracks;
+    let before = crate::verify::packets(path).map_err(|e| Error::Malformed(e.into()))?;
+    let tracks = crate::mkv::open(File::open(path)?).map_err(|e| Error::Malformed(e.into()))?.tracks;
     let number = tracks.iter().map(|t| t.number).max().unwrap_or(0) + 1;
     let (codec, private, blocks) = matroska_form(subs);
     let mut entry = vec![
@@ -564,13 +566,13 @@ fn add_mkv(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
         entry.push(element_min(0x536E, n.as_bytes()));
     }
     let entry = element_min(fastmkv::ebml::TRACK_ENTRY, &entry.concat());
-    let refused = |e: fastmkv::Error| Error::Unsupported(e.to_string());
+    let refused = |e: fastmkv::Error| Error::Unsupported(e.into());
     let mut mkv = fastmkv::open(path).map_err(refused)?;
     mkv.edit_track_entries(|entries| entries.push(entry)).map_err(refused)?;
     crate::tags::replace_with_copy(path, |tmp| {
-        mkv.reseat_adding_blocks(tmp, fastmkv::Padding::default(), number, &blocks).map_err(|e| e.to_string())?;
+        mkv.reseat_adding_blocks(tmp, fastmkv::Padding::default(), number, &blocks).map_err(crate::Cause::from)?;
         // Every track that was there keeps its packets, and the new one has a packet per block.
-        let after = crate::verify::packets(tmp).map_err(|e| e.to_string())?;
+        let after = crate::verify::packets(tmp).map_err(crate::Cause::from)?;
         let same =
             after.len() == before.len() + 1 && before.iter().zip(&after).all(|(a, b)| format!("{:?}", a.packets) == format!("{:?}", b.packets));
         if !same || after.last().map(|t| t.packets.len()) != Some(blocks.len()) {

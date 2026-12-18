@@ -339,7 +339,7 @@ impl Subtitles {
             Format::SubRip | Format::TimedText => Ok(render_srt(&self.cues)),
             Format::WebVtt => Ok(render_vtt(self.header.as_deref(), &self.cues)),
             Format::Ass { ssa } => Ok(render_ass(self.header.as_deref(), *ssa, &self.cues)),
-            other => Err(Error::Unsupported(format!("{other:?} has no text form"))),
+            other => Err(Error::Unsupported(format!("{other:?} has no text form").into())),
         }
     }
 }
@@ -353,14 +353,16 @@ pub fn parse(text: &str, format: Format) -> Result<Subtitles> {
         Format::SubRip => parse_srt(&text),
         Format::WebVtt => parse_vtt(&text),
         Format::Ass { ssa } => parse_ass(&text, ssa),
-        other => Err(Error::Unsupported(format!("{other:?} is not a sidecar format"))),
+        other => Err(Error::Unsupported(format!("{other:?} is not a sidecar format").into())),
     }
 }
 
 /// The cues of the sidecar file at `path`, in the format its extension names.
 pub fn parse_file(path: &Path) -> Result<Subtitles> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let Some(format) = Format::from_extension(ext) else { return Err(Error::Unsupported(format!("no subtitle format has the extension {ext:?}"))) };
+    let Some(format) = Format::from_extension(ext) else {
+        return Err(Error::Unsupported(format!("no subtitle format has the extension {ext:?}").into()));
+    };
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8(bytes).map_err(|_| Error::Malformed("the file is not UTF-8".into()))?;
     parse(&text, format)
@@ -383,7 +385,7 @@ fn parse_srt(text: &str) -> Result<Subtitles> {
             id = Some(first.trim().to_string());
             first = lines.next().unwrap_or("");
         }
-        let Some((start, end, _)) = timing(first) else { return Err(Error::Malformed(format!("cue {} has no timing line", n + 1))) };
+        let Some((start, end, _)) = timing(first) else { return Err(Error::Malformed(format!("cue {} has no timing line", n + 1).into())) };
         let mut cue = Cue::new(start, end, lines.collect::<Vec<_>>().join("\n"));
         cue.id = id;
         cues.push(cue);
@@ -422,7 +424,7 @@ fn parse_vtt(text: &str) -> Result<Subtitles> {
             id = Some(first.to_string());
             first = lines.next().unwrap_or("");
         }
-        let Some((start, end, settings)) = timing(first) else { return Err(Error::Malformed(format!("a cue has no timing line: {first:?}"))) };
+        let Some((start, end, settings)) = timing(first) else { return Err(Error::Malformed(format!("a cue has no timing line: {first:?}").into())) };
         let mut cue = Cue::new(start, end, lines.collect::<Vec<_>>().join("\n"));
         cue.id = id;
         cue.settings = (!settings.is_empty()).then(|| settings.to_string());
@@ -521,7 +523,7 @@ fn parse_ass(text: &str, ssa: bool) -> Result<Subtitles> {
             continue;
         }
         let Some((start, end, text, fields)) = event(body.trim_start(), kind, &names) else {
-            return Err(Error::Malformed(format!("an event has too few fields: {line:?}")));
+            return Err(Error::Malformed(format!("an event has too few fields: {line:?}").into()));
         };
         let mut cue = Cue::new(start, end, text);
         cue.ass = Some(fields);

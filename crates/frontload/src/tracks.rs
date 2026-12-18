@@ -83,11 +83,11 @@ const LANGUAGE_BCP47: u32 = 0x22_B59D;
 const NAME: u32 = 0x53_6E;
 
 /// A `TrackEntry` with `edit` made to it.
-fn edit_entry(whole: &[u8], edit: &Edit) -> std::result::Result<Vec<u8>, String> {
+fn edit_entry(whole: &[u8], edit: &Edit) -> std::result::Result<Vec<u8>, crate::Cause> {
     use fastmkv::ebml;
-    let outer = ebml::children(whole, 0).map_err(|e| e.to_string())?;
+    let outer = ebml::children(whole, 0).map_err(crate::Cause::from)?;
     let [entry] = outer.as_slice() else { return Err("a track entry is malformed".into()) };
-    let kids = ebml::children(entry.data, 0).map_err(|e| e.to_string())?;
+    let kids = ebml::children(entry.data, 0).map_err(crate::Cause::from)?;
     let mut fields: Vec<(u32, Vec<u8>)> = kids.iter().map(|c| (c.id, c.whole.to_vec())).collect();
     let mut set = |id: u32, value: Option<&[u8]>| {
         let at = fields.iter().position(|(i, _)| *i == id);
@@ -126,35 +126,35 @@ fn edit_entry(whole: &[u8], edit: &Edit) -> std::result::Result<Vec<u8>, String>
     Ok(ebml::element(ebml::TRACK_ENTRY, width, &body).unwrap_or_else(|| ebml::element_min(ebml::TRACK_ENTRY, &body)))
 }
 
-fn stage(mkv: &mut fastmkv::Mkv, changes: &Changes) -> std::result::Result<(), String> {
+fn stage(mkv: &mut fastmkv::Mkv, changes: &Changes) -> std::result::Result<(), crate::Cause> {
     let mut failed = None;
     mkv.edit_track_entries(|entries| {
         for (i, e) in &changes.edits {
             match entries.get(*i).map(|w| edit_entry(w, e)) {
                 Some(Ok(new)) => entries[*i] = new,
                 Some(Err(err)) => failed = Some(err),
-                None => failed = Some(format!("there is no track {i}")),
+                None => failed = Some(format!("there is no track {i}").into()),
             }
         }
         if let Some(order) = &changes.order {
             *entries = order.iter().map(|i| entries[*i].clone()).collect();
         }
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::Cause::from)?;
     failed.map_or(Ok(()), Err)
 }
 
 fn change_mkv(path: &Path, changes: &Changes) -> Result<Written> {
-    let refused = |e: String| Error::Unsupported(e);
-    let mut mkv = fastmkv::open(path).map_err(|e| refused(e.to_string()))?;
+    let refused = |e: crate::Cause| Error::Unsupported(e);
+    let mut mkv = fastmkv::open(path).map_err(|e| refused(e.into()))?;
     let count = mkv.survey.elements.iter().any(|e| e.id == fastmkv::ebml::TRACKS);
     if !count {
         return Err(Error::Malformed("the file has no Tracks element".into()));
     }
     if let Some(order) = &changes.order {
-        let tracks = crate::mkv::open(std::fs::File::open(path)?).map_err(|e| Error::Malformed(e.to_string()))?.tracks.len();
+        let tracks = crate::mkv::open(std::fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))?.tracks.len();
         if let Some(i) = order.iter().find(|i| **i >= tracks) {
-            return Err(Error::Unsupported(format!("there is no track {i}")));
+            return Err(Error::Unsupported(format!("there is no track {i}").into()));
         }
         if order.len() != tracks {
             return Err(Error::Unsupported("removing a track from a Matroska file is not written yet: its blocks would stay in the clusters".into()));
@@ -167,7 +167,7 @@ fn change_mkv(path: &Path, changes: &Changes) -> Result<Written> {
         Err(crate::mkv::Planned::NeedsCopy) => {
             crate::tags::replace_with_copy(path, |tmp| {
                 // The copy is written with the staged track entries.
-                mkv.reseat(tmp, fastmkv::Padding::default()).map_err(|e| e.to_string())?;
+                mkv.reseat(tmp, fastmkv::Padding::default()).map_err(crate::Cause::from)?;
                 // Every track's packets, in the new order.
                 let (Ok(old), Ok(new)) = (crate::verify::packets(path), crate::verify::packets(tmp)) else {
                     return Err("the copy's packets could not be read".into());
@@ -180,7 +180,7 @@ fn change_mkv(path: &Path, changes: &Changes) -> Result<Written> {
             Ok(Written::Copied)
         }
         Err(crate::mkv::Planned::InPlace(e)) => Err(Error::InPlace(e)),
-        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.to_string())),
+        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.into())),
     }
 }
 
@@ -200,7 +200,7 @@ fn edit_trak(trak: &mut Bx, edit: &Edit) -> Result<()> {
         *flags = if d { *flags | 1 } else { *flags & !1 };
     }
     if let Some(l) = &edit.language {
-        let Some(code) = iso639(l) else { return Err(Error::Unsupported(format!("{l:?} is not an ISO 639-2 code, which is all MP4 holds"))) };
+        let Some(code) = iso639(l) else { return Err(Error::Unsupported(format!("{l:?} is not an ISO 639-2 code, which is all MP4 holds").into())) };
         let packed = code.iter().fold(0u16, |acc, c| acc << 5 | u16::from(c - 0x60));
         let mdia = child(kids, b"mdia", 0)?;
         let Some(mdhd) = mdia.iter_mut().find(|b| &b.kind == b"mdhd") else { return Err(Error::Malformed("a track has no mdhd".into())) };
@@ -225,12 +225,12 @@ fn change_mp4(path: &Path, changes: &Changes) -> Result<Written> {
         let mut moov = crate::mp4::boxes::parse(body)?;
         let slots: Vec<usize> = moov.iter().enumerate().filter(|(_, b)| &b.kind == b"trak").map(|(i, _)| i).collect();
         for (i, e) in &changes.edits {
-            let Some(at) = slots.get(*i) else { return Err(Error::Unsupported(format!("there is no track {i}"))) };
+            let Some(at) = slots.get(*i) else { return Err(Error::Unsupported(format!("there is no track {i}").into())) };
             edit_trak(&mut moov[*at], e)?;
         }
         if let Some(order) = &changes.order {
             if let Some(i) = order.iter().find(|i| **i >= slots.len()) {
-                return Err(Error::Unsupported(format!("there is no track {i}")));
+                return Err(Error::Unsupported(format!("there is no track {i}").into()));
             }
             let traks: Vec<Bx> = slots.iter().map(|at| moov[*at].clone()).collect();
             let gone: Vec<u32> = (0..traks.len())
