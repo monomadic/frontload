@@ -133,5 +133,5 @@ pub fn write_plan(plan: &edit::Plan) -> std::result::Result<inplace::Method, inp
         return Err(inplace::Error::Patches("the file is not the length the edit was planned for".into()));
     }
     let patches: Vec<inplace::Patch> = plan.patches.iter().map(|p| inplace::Patch::new(p.offset, p.bytes.clone())).collect();
-    inplace::write(&plan.path, &patches)
+    inplace::write_container(&plan.path, &patches)
 }

@@ -673,7 +673,7 @@ pub(super) fn write(path: &Path, changes: &[Change]) -> Result<Written> {
         }
         let old = read_at(&mut f, moov.offset, new.len() as u64)?;
         drop(f);
-        let method = inplace::write(path, &[Patch::expecting(moov.offset, old, new)]).map_err(Error::InPlace)?;
+        let method = inplace::write_container(path, &[Patch::expecting(moov.offset, old, new)]).map_err(Error::InPlace)?;
         return Ok(Written::InPlace(method));
     }
     drop(f);

@@ -586,7 +586,7 @@ pub(crate) fn place_in_room(path: &Path, plan: Planner<'_>) -> Result<std::resul
         patches.push(Patch::expecting(mdat_at, old, m));
     }
     drop(f);
-    let method = inplace::write(path, &patches).map_err(Error::InPlace)?;
+    let method = inplace::write_container(path, &patches).map_err(Error::InPlace)?;
     Ok(Ok(Written::InPlace(method)))
 }
 

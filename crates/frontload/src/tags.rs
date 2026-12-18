@@ -382,6 +382,7 @@ fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
 pub(crate) fn replace_with_copy(path: &Path, make: impl FnOnce(&Path) -> std::result::Result<(), String>) -> Result<()> {
     let stage = inplace::Stage::beside(path)?;
     make(&stage.path).map_err(Error::Copy)?;
+    inplace::validate_container(&stage.path)?;
     stage.publish(path)?;
     Ok(())
 }

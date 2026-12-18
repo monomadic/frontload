@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use fastmkv::crc::crc32;
 
+const CONTAINER: &[u8; 8] = b"FLMEDIA2";
 const MAGIC: &[u8; 8] = b"FLJRNL02";
 
 /// Bytes to put at an offset.
@@ -164,6 +165,29 @@ pub(crate) enum Stop {
 }
 
 pub(crate) fn write_with(path: &Path, patches: &[Patch], method: Option<Method>, stop: Option<Stop>) -> Result<Method> {
+    apply(path, patches, method, stop, false)
+}
+
+pub(crate) fn write_container(path: &Path, patches: &[Patch]) -> Result<Method> {
+    apply(path, patches, None, None, true)
+}
+
+pub(crate) fn validate_container(path: &Path) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    let mkv = crate::probe::sniff(&mut file).map_err(io::Error::other)?;
+    if mkv {
+        let opts = crate::mkv::OpenOptions { index: false, verify_crc: true, ..Default::default() };
+        let opened = crate::mkv::open_with(file, &opts).map_err(io::Error::other)?;
+        if opened.tracks.is_empty() || !opened.crc_errors.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "no Matroska tracks or invalid metadata checksum"));
+        }
+    } else {
+        moover::verify::validate_output(path)?;
+    }
+    Ok(())
+}
+
+fn apply(path: &Path, patches: &[Patch], method: Option<Method>, stop: Option<Stop>, container: bool) -> Result<Method> {
     recover(path)?;
     if patches.is_empty() {
         return Ok(method.unwrap_or(Method::Clone));
@@ -172,12 +196,12 @@ pub(crate) fn write_with(path: &Path, patches: &[Patch], method: Option<Method>,
     validate(patches, len)?;
     let shared = fs::metadata(path)?.nlink() > 1;
     if method != Some(Method::Journal) && !shared {
-        match by_clone(path, patches, stop) {
+        match by_clone(path, patches, stop, container) {
             Err(Error::Io(e)) if method.is_none() && cannot_clone(&e) => {}
             done => return done.map(|()| Method::Clone),
         }
     }
-    by_journal(path, patches, len, stop).map(|()| Method::Journal)
+    by_journal(path, patches, len, stop, container).map(|()| Method::Journal)
 }
 
 fn cannot_clone(e: &io::Error) -> bool {
@@ -260,7 +284,7 @@ impl Stage {
     }
 }
 
-fn by_clone(path: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
+fn by_clone(path: &Path, patches: &[Patch], stop: Option<Stop>, container: bool) -> Result<()> {
     let stage = Stage::beside(path)?;
     reflink_copy::reflink(path, &stage.path)?;
     let tmp = &stage.path;
@@ -277,6 +301,9 @@ fn by_clone(path: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
         return Ok(());
     }
     drop(f);
+    if container {
+        validate_container(tmp)?;
+    }
     stage.publish(path)?;
     Ok(())
 }
@@ -287,9 +314,9 @@ struct Entry {
     new: Vec<u8>,
 }
 
-fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry]) -> Vec<u8> {
+fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry], container: bool) -> Vec<u8> {
     let mut b = Vec::new();
-    b.extend_from_slice(MAGIC);
+    b.extend_from_slice(if container { CONTAINER } else { MAGIC });
     b.extend_from_slice(&len.to_le_bytes());
     b.extend_from_slice(&meta.dev().to_le_bytes());
     b.extend_from_slice(&meta.ino().to_le_bytes());
@@ -308,7 +335,7 @@ fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry]) -> Vec<u8> {
 /// The file length and entries of a journal, or `None` when it was cut short or is not one.
 fn decode(b: &[u8]) -> Option<(u64, u64, u64, Vec<Entry>)> {
     let (body, sum) = b.split_at_checked(b.len().checked_sub(4)?)?;
-    if crc32(body).to_le_bytes() != sum || body.get(..8)? != MAGIC {
+    if crc32(body).to_le_bytes() != sum || (body.get(..8)? != MAGIC && body.get(..8)? != CONTAINER) {
         return None;
     }
     let mut at = 8usize;
@@ -332,12 +359,12 @@ fn decode(b: &[u8]) -> Option<(u64, u64, u64, Vec<Entry>)> {
     Some((len, dev, ino, entries))
 }
 
-fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>) -> Result<()> {
+fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>, container: bool) -> Result<()> {
     let f = OpenOptions::new().read(true).write(true).open(path)?;
     let olds = current(&f, patches)?;
     let entries: Vec<Entry> = patches.iter().zip(olds).map(|(p, old)| Entry { offset: p.offset, old, new: p.bytes.clone() }).collect();
     let journal = journal_path(path);
-    let bytes = encode(len, &f.metadata()?, &entries);
+    let bytes = encode(len, &f.metadata()?, &entries, container);
     {
         let mut j = OpenOptions::new().write(true).create_new(true).open(&journal)?;
         if stop == Some(Stop::HalfJournal) {
@@ -367,8 +394,27 @@ fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>) -> R
     if stop == Some(Stop::BeforeDelete) {
         return Ok(());
     }
+    if container && let Err(err) = validate_container(path) {
+        restore(&f, &entries)?;
+        fs::remove_file(&journal)?;
+        sync_dir(path)?;
+        return Err(err.into());
+    }
     fs::remove_file(&journal)?;
     sync_dir(path)?;
+    Ok(())
+}
+
+fn restore(f: &File, entries: &[Entry]) -> Result<()> {
+    for e in entries {
+        f.write_all_at(&e.old, e.offset)?;
+    }
+    f.sync_all()?;
+    for e in entries {
+        if read_exact_at(f, e.offset, e.old.len())? != e.old {
+            return Err(Error::ReadBack);
+        }
+    }
     Ok(())
 }
 
@@ -405,18 +451,10 @@ pub fn recover(path: &Path) -> Result<Recovery> {
         }
         landed &= current == e.new;
     }
-    let outcome = if landed {
+    let outcome = if landed && (!bytes.starts_with(CONTAINER) || validate_container(path).is_ok()) {
         Recovery::Completed
     } else {
-        for e in &entries {
-            f.write_all_at(&e.old, e.offset)?;
-        }
-        f.sync_all()?;
-        for e in &entries {
-            if read_exact_at(&f, e.offset, e.old.len())? != e.old {
-                return Err(Error::ReadBack);
-            }
-        }
+        restore(&f, &entries)?;
         Recovery::RolledBack
     };
     fs::remove_file(&journal)?;
@@ -453,11 +491,45 @@ mod tests {
         data
     }
 
+    fn sample_movie(p: &Path) {
+        use crate::mp4::*;
+        use craft_media::isobmff::AvcConfig;
+        let mut w = Writer::new(File::create(p).unwrap(), WriterOptions::new(Brand::Mp4), Plan::new(1, 1)).unwrap();
+        let entry = SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48);
+        let v = w.add_track(TrackConfig::new(entry, 25)).unwrap();
+        w.write_sample(v, WriteSample { data: &[7; 64], duration: 1, composition_offset: 0, is_sync: true }).unwrap();
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn invalid_edit_is_never_committed() {
+        let (p, _) = file("invalid");
+        sample_movie(&p);
+        let before = fs::read(&p).unwrap();
+        let at = before.windows(4).position(|w| w == b"trak").unwrap();
+        let patches = [Patch::new(at as u64, b"free".to_vec())];
+        for method in [None, Some(Method::Journal)] {
+            assert!(apply(&p, &patches, method, None, true).is_err());
+            assert_eq!(fs::read(&p).unwrap(), before);
+            assert!(!journal_path(&p).exists());
+        }
+        apply(&p, &patches, Some(Method::Journal), Some(Stop::BeforeDelete), true).unwrap();
+        assert_eq!(recover(&p).unwrap(), Recovery::RolledBack);
+        assert_eq!(fs::read(&p).unwrap(), before);
+        assert!(
+            crate::tags::replace_with_copy(&p, |tmp| {
+                fs::write(tmp, b"invalid").unwrap();
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&p).unwrap(), before);
+    }
+
     #[test]
     fn public_tag_edit_recovers_before_parsing() {
         let (p, _) = file("public-edit");
-        let original = b"\x00\x00\x00\x08moov";
-        fs::write(&p, original).unwrap();
+        sample_movie(&p);
         write_with(&p, &[Patch::new(0, vec![255; 8])], Some(Method::Journal), Some(Stop::HalfPatch)).unwrap();
         crate::tags::set_common(&p, &Default::default(), "title", "Recovered").unwrap();
         assert!(!journal_path(&p).exists());
@@ -563,7 +635,7 @@ mod tests {
     #[test]
     fn a_journal_for_another_file_length_is_left_alone() {
         let (p, _) = file("foreign");
-        fs::write(journal_path(&p), encode(5, &fs::metadata(&p).unwrap(), &[])).unwrap();
+        fs::write(journal_path(&p), encode(5, &fs::metadata(&p).unwrap(), &[], false)).unwrap();
         assert!(matches!(recover(&p), Err(Error::ForeignJournal(_))));
         assert!(journal_path(&p).exists());
         fs::remove_file(journal_path(&p)).unwrap();
