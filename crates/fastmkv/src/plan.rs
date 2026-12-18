@@ -151,6 +151,33 @@ impl Mkv {
         for w in self.work() {
             let Some(old) = w.old else {
                 let bytes = element_min(w.id, w.body.as_deref().unwrap_or_default());
+                // A new element goes into padding in front of the clusters when there is
+                // some, so a file laid out with room at the front keeps its metadata there.
+                let taken: Vec<(u64, u64)> = appended
+                    .iter()
+                    .chain(&rest)
+                    .map(|p| (p.offset, p.offset + p.bytes.len() as u64))
+                    .chain(gap.map(|(at, len)| (at, at + len)))
+                    .collect();
+                if let Some((offset, leftover)) = self.front_room(bytes.len() as u64, &taken) {
+                    moves.push(Move {
+                        id: w.id,
+                        from: None,
+                        to: Some(offset),
+                    });
+                    let mut placed = bytes;
+                    if leftover > 0 {
+                        let Some(v) = void(leftover) else {
+                            return internal("a leftover too small for a Void");
+                        };
+                        placed.extend(v);
+                    }
+                    rest.push(Patch {
+                        offset,
+                        bytes: placed,
+                    });
+                    continue;
+                }
                 moves.push(Move {
                     id: w.id,
                     from: None,
@@ -295,6 +322,30 @@ impl Mkv {
             old_len: old_end,
             new_len: end,
         })
+    }
+
+    /// A `Void` before the first cluster that can take `len` bytes and leave either nothing or
+    /// a `Void` behind, and touches none of `taken`: its offset and what is left over.
+    fn front_room(&self, len: u64, taken: &[(u64, u64)]) -> Option<(u64, u64)> {
+        let s = &self.survey;
+        let first = s.cluster_offsets.first().copied().unwrap_or(u64::MAX);
+        // The padding after the SeekHead is where the SeekHead grows to point at it.
+        let index_room = s.seek_head.as_ref().map(|sh| {
+            let layout = Layout {
+                elements: &s.elements,
+            };
+            (sh.element.offset, layout.padded_end(&sh.element))
+        });
+        s.elements
+            .iter()
+            .filter(|v| v.id == ebml::VOID && v.end() <= first)
+            .filter(|v| index_room.is_none_or(|(a, b)| v.offset < a || v.offset >= b))
+            .filter(|v| !taken.iter().any(|&(a, b)| a < v.end() && v.offset < b))
+            .find_map(|v| {
+                let room = v.end() - v.offset;
+                let left = room.checked_sub(len)?;
+                (left == 0 || left >= 2).then_some((v.offset, left))
+            })
     }
 
     /// The first `SeekHead`, re-pointed. It may only grow into the padding
