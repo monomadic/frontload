@@ -166,6 +166,12 @@ fn text_tracks_in_mkv_read_as_cues() {
     let shown: String = ASS.lines().filter(|l| !l.starts_with("Comment:")).map(|l| format!("{l}\n")).collect();
     assert_eq!(ass.render().unwrap(), shown);
     assert!(matches!(subtitles::read(&p, 0), Err(subtitles::Error::Unsupported(_))));
+    let out = temp("extracted.ass");
+    subtitles::extract(&p, 2, &out).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), shown);
+    let out = temp("extracted.vtt");
+    subtitles::extract(&p, 1, &out).unwrap();
+    assert!(std::fs::read_to_string(&out).unwrap().starts_with("WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nHello <i>there</i>\n"));
 }
 
 fn ffmpeg(args: &[&str]) -> bool {

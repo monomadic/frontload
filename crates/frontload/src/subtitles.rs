@@ -310,6 +310,9 @@ impl Subtitles {
     /// The same cues in another format's markup. A cue going back to the format it came from,
     /// unedited, gets back exactly the text and ASS fields it had.
     pub fn convert(&self, to: Format) -> Subtitles {
+        if to == self.format {
+            return self.clone();
+        }
         let mut cues = Vec::with_capacity(self.cues.len());
         for c in &self.cues {
             let restored = c.origin.as_ref().filter(|o| o.format == to && convert_markup(&o.text, &o.format, &self.format) == c.text);
@@ -795,6 +798,16 @@ fn wvtt_cues(data: &[u8], start: u64, end: u64) -> Vec<Cue> {
         out.push(cue);
     }
     out
+}
+
+/// Write the text track with this [`Track::index`] to a sidecar file at `out`, in the format
+/// its extension names, converting the markup when it differs from the track's.
+pub fn extract(path: &Path, index: usize, out: &Path) -> Result<()> {
+    let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let Some(format) = Format::from_extension(ext) else { return Err(Error::Unsupported(format!("no subtitle format has the extension {ext:?}"))) };
+    let text = read(path, index)?.convert(format).render()?;
+    std::fs::write(out, text)?;
+    Ok(())
 }
 
 // ---- Adding a track -------------------------------------------------------------------------
