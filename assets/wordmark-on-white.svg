@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 200" role="img" aria-label="Frontload">
+  <defs>
+    <path id="o" fill-rule="evenodd" d="M43 0Q86 0 86 42T43 84T0 42T43 0M43 22Q26 22 26 42T43 62T60 42T43 22"/>
+  </defs>
+  <g transform="translate(49 20) skewX(-14)">
+    <path fill="#e58a00" d="M0 38V26Q0 0 26 0H150L126 38Z"/>
+    <path fill="#f45313" d="M0 49H119L95 87H0Z"/>
+    <path fill="#d81550" d="M0 98H57L18 160H0Z"/>
+  </g>
+  <g transform="translate(230 42) skewX(-10)" fill="#161425">
+    <path d="M10 114V54H0V32H10Q10 0 43 0H61V21H48Q36 21 36 32H57V54H36V114Z"/>
+    <path d="M64 114V32H89V45Q96 29 120 31V57Q90 54 90 80V114Z"/>
+    <use href="#o" x="123" y="31"/>
+    <path d="M216 114V32H241V42Q249 30 267 30Q296 30 296 63V114H270V68Q270 53 257 53Q242 53 242 71V114Z"/>
+    <path d="M313 10H339V32H361V54H339V82Q339 93 351 93H361V114H343Q313 114 313 85V54H303V32H313Z"/>
+    <path d="M370 0H396V114H370Z"/>
+    <use href="#o" x="404" y="31"/>
+    <path fill-rule="evenodd" d="M497 58Q499 30 537 30Q575 30 575 62V114H550V105Q541 116 523 116Q495 116 495 92Q495 69 525 66L549 63Q549 50 536 50Q524 50 523 58ZM549 79L531 81Q521 82 521 89Q521 96 532 96Q549 96 549 79Z"/>
+    <path fill-rule="evenodd" d="M642 0H668V114H643V105Q635 116 618 116Q582 116 582 73Q582 30 618 30Q634 30 642 41ZM625 53Q608 53 608 73T625 93T642 73T625 53"/>
+  </g>
+</svg>
