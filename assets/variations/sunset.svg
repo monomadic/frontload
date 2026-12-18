@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-label="frontload — index first, room to spare">
+  <defs>
+    <linearGradient id="spectrum" x2="0%" y2="100%">
+      <stop stop-color="#ffda63"/>
+      <stop offset=".45" stop-color="#ff853e"/>
+      <stop offset="1" stop-color="#ff4764"/>
+    </linearGradient>
+    <path id="o" fill-rule="evenodd" d="M43 0Q86 0 86 42T43 84T0 42T43 0M43 22Q26 22 26 42T43 62T60 42T43 22"/>
+  </defs>
+  <rect width="1280" height="380" rx="18" fill="#ffffff"/>
+  <defs>
+    <clipPath id="sun"><circle cx="1100" cy="185" r="151"/></clipPath>
+  </defs>
+  <g clip-path="url(#sun)">
+    <path fill="url(#spectrum)" d="M945 32H1255V310H945Z"/>
+    <rect x="944" y="157" width="312" height="2" fill="white"/>
+    <rect x="944" y="176" width="312" height="3" fill="white"/>
+    <rect x="944" y="195" width="312" height="4" fill="white"/>
+    <rect x="944" y="214" width="312" height="5" fill="white"/>
+    <rect x="944" y="233" width="312" height="6" fill="white"/>
+    <rect x="944" y="252" width="312" height="7" fill="white"/>
+    <rect x="944" y="271" width="312" height="8" fill="white"/>
+    <rect x="944" y="290" width="312" height="9" fill="white"/>
+    <rect x="944" y="309" width="312" height="10" fill="white"/>
+    <rect x="944" y="328" width="312" height="11" fill="white"/>
+  </g>
+  <path stroke="#ffda63" stroke-width="2.5" fill="none" d="M0 278 C320 390 660 242 890 290 S1080 390 1280 233"/>
+  <path stroke="#ffda63" stroke-width="2.5" fill="none" d="M0 283 C320 385 660 249 890 294 S1080 382 1280 241"/>
+  <path stroke="#ffda63" stroke-width="2.5" fill="none" d="M0 288 C320 380 660 256 890 298 S1080 374 1280 249"/>
+  <path stroke="#ffda63" stroke-width="2.5" fill="none" d="M0 293 C320 375 660 263 890 302 S1080 366 1280 257"/>
+  <path stroke="#ffda63" stroke-width="2.5" fill="none" d="M0 298 C320 370 660 270 890 306 S1080 358 1280 265"/>
+  <path stroke="#ffda63" stroke-width="2.5" fill="none" d="M0 303 C320 365 660 277 890 310 S1080 350 1280 273"/>
+  <path stroke="#ff853e" stroke-width="2.5" fill="none" d="M0 308 C320 360 660 284 890 314 S1080 342 1280 281"/>
+  <path stroke="#ff853e" stroke-width="2.5" fill="none" d="M0 313 C320 355 660 291 890 318 S1080 334 1280 289"/>
+  <path stroke="#ff853e" stroke-width="2.5" fill="none" d="M0 318 C320 350 660 298 890 322 S1080 326 1280 297"/>
+  <path stroke="#ff853e" stroke-width="2.5" fill="none" d="M0 323 C320 345 660 305 890 326 S1080 318 1280 305"/>
+  <path stroke="#ff853e" stroke-width="2.5" fill="none" d="M0 328 C320 340 660 312 890 330 S1080 310 1280 313"/>
+  <path stroke="#ff853e" stroke-width="2.5" fill="none" d="M0 333 C320 335 660 319 890 334 S1080 302 1280 321"/>
+  <path stroke="#ff4764" stroke-width="2.5" fill="none" d="M0 338 C320 330 660 326 890 338 S1080 294 1280 329"/>
+  <path stroke="#ff4764" stroke-width="2.5" fill="none" d="M0 343 C320 325 660 333 890 342 S1080 286 1280 337"/>
+  <path stroke="#ff4764" stroke-width="2.5" fill="none" d="M0 348 C320 320 660 340 890 346 S1080 278 1280 345"/>
+  <path stroke="#ff4764" stroke-width="2.5" fill="none" d="M0 353 C320 315 660 347 890 350 S1080 270 1280 353"/>
+  <path stroke="#ff4764" stroke-width="2.5" fill="none" d="M0 358 C320 310 660 354 890 354 S1080 262 1280 361"/>
+  <path stroke="#ff4764" stroke-width="2.5" fill="none" d="M0 363 C320 305 660 361 890 358 S1080 254 1280 369"/>
+  <g transform="translate(-98 12) scale(.92)">
+  <g transform="translate(167 78)">   <g transform="translate(49 20) skewX(-14)">
+    <path fill="#ffda63" d="M0 38V26Q0 0 26 0H150L126 38Z"/>
+    <path fill="#ff853e" d="M0 49H119L95 87H0Z"/>
+    <path fill="#ff4764" d="M0 98H57L18 160H0Z"/>
+  </g>
+   </g>
+  <g transform="translate(391 99) skewX(-10)" fill="#100f1c">
+    <path d="M10 114V54H0V32H10Q10 0 43 0H61V21H48Q36 21 36 32H57V54H36V114Z"/>
+    <path d="M64 114V32H89V45Q96 29 120 31V57Q90 54 90 80V114Z"/>
+    <use href="#o" x="123" y="31"/>
+    <path d="M216 114V32H241V42Q249 30 267 30Q296 30 296 63V114H270V68Q270 53 257 53Q242 53 242 71V114Z"/>
+    <path d="M313 10H339V32H361V54H339V82Q339 93 351 93H361V114H343Q313 114 313 85V54H303V32H313Z"/>
+    <path d="M370 0H396V114H370Z"/>
+    <use href="#o" x="404" y="31"/>
+    <path fill-rule="evenodd" d="M497 58Q499 30 537 30Q575 30 575 62V114H550V105Q541 116 523 116Q495 116 495 92Q495 69 525 66L549 63Q549 50 536 50Q524 50 523 58ZM549 79L531 81Q521 82 521 89Q521 96 532 96Q549 96 549 79Z"/>
+    <path fill-rule="evenodd" d="M642 0H668V114H643V105Q635 116 618 116Q582 116 582 73Q582 30 618 30Q634 30 642 41ZM625 53Q608 53 608 73T625 93T642 73T625 53"/>
+  </g>
+  <text x="385" y="263" font-family="Menlo, monospace" font-size="21" letter-spacing="4" fill="#100f1c">INDEX FIRST, ROOM TO SPARE</text>
+  </g>
+</svg>
