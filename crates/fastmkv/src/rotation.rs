@@ -231,3 +231,47 @@ impl Mkv {
         .map(Some)
     }
 }
+
+impl Mkv {
+    /// Stage an edit of the file's track entries: `edit` gets each `TrackEntry` element whole
+    /// (header and body) in file order, and may change, remove, add or reorder them. Other
+    /// children of `Tracks` are kept after the entries, and a checksum is rebuilt.
+    ///
+    /// Like [`set_rotation`](Self::set_rotation), the change is staged until
+    /// `plan()?.apply()` or `reseat()`. A file with more than one `Tracks` element is refused.
+    pub fn edit_track_entries(&mut self, edit: impl FnOnce(&mut Vec<Vec<u8>>)) -> Result<()> {
+        let mut all = self.survey.elements.iter().filter(|e| e.id == ebml::TRACKS);
+        let Some(element) = all.next().copied() else {
+            return refuse(Kind::Malformed, "the file has no Tracks element");
+        };
+        if all.next().is_some() {
+            return refuse(Kind::Malformed, "the file has more than one Tracks element");
+        }
+        let data = match self.track_edits.iter().find(|t| t.element == element) {
+            Some(t) => t.body.clone(),
+            None => read_data(&mut File::open(&self.path)?, &element)?,
+        };
+        let kids = children(&data, 0)?;
+        let (crc, rest) = split_crc(&kids, &data);
+        if crc.is_some_and(|c| !c.valid) || rest.iter().any(|c| c.id == ebml::CRC32) {
+            return refuse(Kind::Checksum, "the Tracks element fails its checksum or has an unsupported checksum layout");
+        }
+        let mut entries: Vec<Vec<u8>> = rest.iter().filter(|c| c.id == ebml::TRACK_ENTRY).map(|c| c.whole.to_vec()).collect();
+        let before = entries.clone();
+        edit(&mut entries);
+        if entries == before {
+            return Ok(());
+        }
+        let mut body: Vec<u8> = entries.concat();
+        for c in rest.iter().filter(|c| c.id != ebml::TRACK_ENTRY) {
+            body.extend_from_slice(c.whole);
+        }
+        let body = with_crc(crc.is_some(), body);
+        if let Some(t) = self.track_edits.iter_mut().find(|t| t.element == element) {
+            t.body = body;
+        } else {
+            self.track_edits.push(TracksEdit { element, body });
+        }
+        Ok(())
+    }
+}

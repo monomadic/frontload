@@ -281,3 +281,69 @@ fn a_sidecar_file_adds_a_timed_text_track_to_an_mp4() {
     let v = frontload::verify::packets(&before).unwrap();
     assert_eq!(format!("{:?}", frontload::verify::packets(&src).unwrap()[0].packets), format!("{:?}", v[0].packets));
 }
+
+#[test]
+fn track_flags_names_order_and_removal() {
+    use frontload::tracks::{self, Changes, Edit};
+    // MKV: flags, names and order change; removal is refused for now.
+    let p = temp("edit.mkv");
+    mkv_with_subtitles(&p);
+    let before = frontload::verify::packets(&p).unwrap();
+    let edit = Edit { language: Some("pt-BR".into()), name: Some(Some("Portuguese".into())), default: Some(true), forced: Some(true) };
+    let w = tracks::change(&p, &Changes { edits: vec![(1, edit), (2, Edit { name: Some(None), ..Edit::default() })], order: Some(vec![0, 2, 1]) })
+        .unwrap();
+    assert!(!matches!(w, tracks::Written::Unchanged));
+    let t = subtitles::tracks(&p).unwrap();
+    assert_eq!(t.iter().map(|t| t.format.clone()).collect::<Vec<_>>(), [Format::Ass { ssa: false }, Format::SubRip]);
+    assert_eq!((t[1].language.as_deref(), t[1].name.as_deref(), t[1].default, t[1].forced), (Some("pt-BR"), Some("Portuguese"), true, true));
+    assert_eq!(t[0].name, None);
+    assert_eq!(subtitles::read(&p, 2).unwrap().render().unwrap(), SRT);
+    let after = frontload::verify::packets(&p).unwrap();
+    assert_eq!(
+        format!("{:?}", [&after[0].packets, &after[1].packets, &after[2].packets]),
+        format!("{:?}", [&before[0].packets, &before[2].packets, &before[1].packets])
+    );
+    assert!(matches!(tracks::change(&p, &Changes { edits: vec![], order: Some(vec![0, 1]) }), Err(tracks::Error::Unsupported(_))));
+
+    // MP4: add three subtitle tracks, then edit, reorder and remove them.
+    let src = temp("edit.mp4");
+    if !ffmpeg(&["-f", "lavfi", "-i", "color=c=black:s=64x48:d=70:r=5", "-c:v", "mpeg4", src.to_str().unwrap()]) {
+        eprintln!("ffmpeg is not installed: skipped");
+        return;
+    }
+    let srt = subtitles::parse(SRT, Format::SubRip).unwrap();
+    for lang in ["eng", "fra", "deu"] {
+        subtitles::add(&src, &srt, &subtitles::TrackOptions { language: Some(lang.into()), name: Some(lang.to_uppercase()), default: lang == "eng" })
+            .unwrap();
+    }
+    let video = frontload::verify::packets(&src).unwrap()[0].packets.clone();
+    let edit = Edit { language: Some("spa".into()), name: Some(Some("Spanish".into())), default: Some(true), forced: None };
+    let w =
+        tracks::change(&src, &Changes { edits: vec![(1, Edit { default: Some(false), ..Edit::default() }), (2, edit)], order: Some(vec![0, 2, 1]) })
+            .unwrap();
+    assert!(matches!(w, tracks::Written::InPlace(_)), "{w:?}");
+    let t = subtitles::tracks(&src).unwrap();
+    let seen: Vec<_> = t.iter().map(|t| (t.index, t.language.clone().unwrap(), t.name.clone().unwrap(), t.default)).collect();
+    assert_eq!(seen, [(1, "spa".into(), "Spanish".into(), true), (2, "eng".into(), "ENG".into(), false)]);
+    assert_eq!(subtitles::read(&src, 1).unwrap().cues.len(), 2);
+    assert_eq!(format!("{:?}", frontload::verify::packets(&src).unwrap()[0].packets), format!("{video:?}"));
+    assert!(matches!(
+        tracks::change(&src, &Changes { edits: vec![(1, Edit { forced: Some(true), ..Edit::default() })], order: None }),
+        Err(tracks::Error::Unsupported(_))
+    ));
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "s",
+            "-show_entries",
+            "stream_tags=language:stream_disposition=default",
+            "-of",
+            "csv=p=0",
+            src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1,spa\n0,eng\n");
+}

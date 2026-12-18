@@ -198,3 +198,13 @@ fn matroska_tags_are_read_and_written() {
     assert!(beyond_tags(&before, &p).is_empty());
     assert!(matches!(tags::write(&p, &[text(System::Ilst, "©nam", "x")]), Err(tags::Error::Unsupported(_))));
 }
+
+#[test]
+fn an_mkv_tag_too_big_for_the_room_goes_through_a_copy() {
+    let p = temp("big.mkv");
+    mkv_file(&p);
+    let long = "x".repeat(100_000);
+    let w = tags::write(&p, &[text(System::Matroska, "DESCRIPTION", &long)]).unwrap();
+    assert_eq!(w, Written::Copied);
+    assert_eq!(values(&p, System::Matroska, "DESCRIPTION"), [Value::Text(long)]);
+}

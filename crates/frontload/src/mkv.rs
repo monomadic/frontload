@@ -99,6 +99,32 @@ impl<W: Write + Seek> Writer<W> {
 /// Make a [`fastmkv`] edit with the safe write in place ([`crate::inplace`]), when it fits the
 /// file as it is. An edit that would grow the file is refused with
 /// [`inplace::Error::NeedsCopy`]: [`edit::Mkv::reseat`] makes a copy with room for it.
+/// Why [`plan_and_write`] wrote nothing.
+#[derive(Debug)]
+pub(crate) enum Planned {
+    /// The change does not fit the room: make it in a copy.
+    NeedsCopy,
+    InPlace(inplace::Error),
+    Refused(fastmkv::Error),
+}
+
+/// Plan the staged changes and write them in place. `Ok(None)` when there is nothing to write.
+pub(crate) fn plan_and_write(mkv: &fastmkv::Mkv) -> std::result::Result<Option<inplace::Method>, Planned> {
+    let plan = match mkv.plan() {
+        Ok(p) => p,
+        Err(e) if e.kind() == Some(fastmkv::Kind::NeedsReseat) => return Err(Planned::NeedsCopy),
+        Err(e) => return Err(Planned::Refused(e)),
+    };
+    if plan.is_empty() {
+        return Ok(None);
+    }
+    match write_plan(&plan) {
+        Ok(m) => Ok(Some(m)),
+        Err(inplace::Error::NeedsCopy) => Err(Planned::NeedsCopy),
+        Err(e) => Err(Planned::InPlace(e)),
+    }
+}
+
 pub fn write_plan(plan: &edit::Plan) -> std::result::Result<inplace::Method, inplace::Error> {
     if plan.new_len != plan.old_len {
         return Err(inplace::Error::NeedsCopy);

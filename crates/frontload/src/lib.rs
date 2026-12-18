@@ -30,6 +30,7 @@ pub mod verify;
 pub mod tags;
 pub mod chapters;
 pub mod subtitles;
+pub mod tracks;
 
 pub use check::{Finding, Report, check};
 pub use probe::{Container, Info, probe};

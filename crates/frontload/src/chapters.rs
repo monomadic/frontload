@@ -235,13 +235,10 @@ fn write_mkv(path: &Path, chapters: &Chapters) -> Result<Written> {
     let refused = |e: fastmkv::Error| Error::Unsupported(e.to_string());
     let mut mkv = fastmkv::open(path).map_err(refused)?;
     mkv.set_chapters(body.clone()).map_err(refused)?;
-    let plan = mkv.plan().map_err(refused)?;
-    if plan.is_empty() {
-        return Ok(Written::Unchanged);
-    }
-    match crate::mkv::write_plan(&plan) {
-        Ok(m) => Ok(Written::InPlace(m)),
-        Err(inplace::Error::NeedsCopy) => {
+    match crate::mkv::plan_and_write(&mkv) {
+        Ok(None) => Ok(Written::Unchanged),
+        Ok(Some(m)) => Ok(Written::InPlace(m)),
+        Err(crate::mkv::Planned::NeedsCopy) => {
             replace_with_copy(path, |tmp| {
                 // Copy with fresh room, then make the change in the copy, which nothing reads yet.
                 mkv.reseat(tmp, fastmkv::Padding::default()).map_err(|e| e.to_string())?;
@@ -255,7 +252,8 @@ fn write_mkv(path: &Path, chapters: &Chapters) -> Result<Written> {
             })?;
             Ok(Written::Copied)
         }
-        Err(e) => Err(Error::InPlace(e)),
+        Err(crate::mkv::Planned::InPlace(e)) => Err(Error::InPlace(e)),
+        Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.to_string())),
     }
 }
 
