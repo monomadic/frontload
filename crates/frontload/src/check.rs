@@ -3,9 +3,9 @@
 use std::fs::File;
 use std::path::Path;
 
-use craft_media::ByteSource;
-use craft_media::matroska::ebml::{Children, Size, float, read_id, read_size};
-use craft_media::matroska::element_ids::{CLUSTER, CUES, DURATION, EBML, INFO, SEEK_HEAD, SEGMENT, TAGS, TRACKS, VOID};
+use frontload_containers::ByteSource;
+use frontload_containers::matroska::ebml::{Children, Size, float, read_id, read_size};
+use frontload_containers::matroska::element_ids::{CLUSTER, CUES, DURATION, EBML, INFO, SEEK_HEAD, SEGMENT, TAGS, TRACKS, VOID};
 
 use crate::probe::{Container, Error, sniff};
 
@@ -101,7 +101,7 @@ fn check_mkv(src: &File) -> Result<Report, Error> {
     let unreadable = |what: &str| Report { container: Container::Mkv, findings: vec![Finding::Unreadable(what.into())] };
     let Some((EBML, data, Some(size))) = header(src, 0)? else { return Ok(unreadable("EBML header")) };
     let doc = read(src, data, size)?;
-    let webm = Children::new(&doc).any(|e| e.id == craft_media::matroska::element_ids::DOC_TYPE && e.data == b"webm");
+    let webm = Children::new(&doc).any(|e| e.id == frontload_containers::matroska::element_ids::DOC_TYPE && e.data == b"webm");
     let container = if webm { Container::WebM } else { Container::Mkv };
     let Some((SEGMENT, seg_data, seg_size)) = header(src, data + size)? else { return Ok(unreadable("Segment")) };
     match seg_size {

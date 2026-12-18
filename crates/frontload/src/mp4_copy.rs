@@ -507,7 +507,7 @@ fn track_id(trak: &mut Node) -> Option<u32> {
 
 /// Index every track's samples, wherever its fragments put them, in its own `stbl`.
 fn defragment(f: &File, tree: &mut Vec<Node>) -> Result<()> {
-    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.into()))?;
+    let m = frontload_containers::isobmff::open(f).map_err(|e| Error::Malformed(e.into()))?;
     if m.tracks.iter().any(|t| t.pcm_chunked) {
         return refused("a track of uncompressed audio is read a chunk at a time, so its samples cannot be indexed one by one");
     }
@@ -541,7 +541,7 @@ fn defragment(f: &File, tree: &mut Vec<Node>) -> Result<()> {
 
 /// Replace the sample tables of `trak` with ones built from `t`'s samples. Returns the media
 /// duration in the track's timescale.
-fn rebuild_stbl(trak: &mut Node, t: &craft_media::isobmff::Track) -> Result<u64> {
+fn rebuild_stbl(trak: &mut Node, t: &frontload_containers::isobmff::Track) -> Result<u64> {
     let s = &t.samples;
     if s.first().is_some_and(|x| x.dts != 0) {
         return refused(format!("track {} starts at decode time {}, which the sample tables cannot say", t.id, s[0].dts));
@@ -781,7 +781,7 @@ fn hev1_self_contained(entry: &[u8]) -> bool {
 /// The `moov` body with the safe repairs made, and with every track's samples cut to those
 /// inside the first `present` bytes of the file when `present` is given (a salvage).
 pub(crate) fn repair_moov(f: &File, body: &[u8], present: Option<u64>, retag_hev1: bool) -> Result<(Vec<u8>, MoovRepairs)> {
-    let m = craft_media::isobmff::open(f).map_err(|e| Error::Malformed(e.into()))?;
+    let m = frontload_containers::isobmff::open(f).map_err(|e| Error::Malformed(e.into()))?;
     let mut tree = parse_children(body)?;
     let mut done = MoovRepairs::default();
     let mut movie = 0u64;

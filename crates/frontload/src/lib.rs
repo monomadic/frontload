@@ -14,7 +14,7 @@
 //! The point is fast seeking on slow network drives (the whole index is in the first bytes)
 //! and editing metadata in place (the spare room absorbs the change, nothing is rewritten).
 //!
-//! The demuxers and muxers come from `craft-media`, forked from
+//! The demuxers and muxers come from `frontload-containers`, forked from
 //! [storytold/craft-libs](https://github.com/storytold/craft-libs) into `crates/media`.
 //! [`check()`] verifies a file against the policy, [`verify`] proves a copy lost nothing, and
 //! [`inplace`] edits a file so that a failure part-way never damages it. See `POLICY.md` for the rules in full.
@@ -52,4 +52,4 @@ pub use probe::{Container, Info, probe};
 
 /// The underlying demuxers and muxers, for what this crate does not wrap. Writing through them
 /// directly bypasses the policy.
-pub use craft_media as media;
+pub use frontload_containers as media;

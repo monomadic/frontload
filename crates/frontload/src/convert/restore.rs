@@ -19,7 +19,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use craft_media::matroska::{self, MkvFile, TrackKind, TrackSpec};
+use frontload_containers::matroska::{self, MkvFile, TrackKind, TrackSpec};
 use fastmkv::ebml;
 
 use super::{Error, Result};
@@ -343,7 +343,7 @@ pub(super) struct Mp4SideTrack {
     pub orig: usize,
     pub path: PathBuf,
     pub file: File,
-    pub mp4: craft_media::isobmff::Mp4File,
+    pub mp4: frontload_containers::isobmff::Mp4File,
 }
 
 pub(super) fn mp4_sidecars(src: &Path, m: &Manifest, notes: &mut Vec<String>) -> Result<Vec<Mp4SideTrack>> {
@@ -358,7 +358,7 @@ pub(super) fn mp4_sidecars(src: &Path, m: &Manifest, notes: &mut Vec<String>) ->
             continue;
         };
         let file = File::open(&path)?;
-        let mp4 = craft_media::isobmff::open(&file).map_err(|e| Error::Read(format!("{name}: {e}").into()))?;
+        let mp4 = frontload_containers::isobmff::open(&file).map_err(|e| Error::Read(format!("{name}: {e}").into()))?;
         if mp4.tracks.len() != 1 || mp4.tracks[0].entries.len() != 1 {
             notes.push(format!("the sidecar {name} does not hold one track"));
             continue;

@@ -39,7 +39,11 @@ git -C "$cache" diff --binary "$from" "$to" -- crates/media-testkit crates/testk
 if [ -s "$patch" ]; then
   git apply -3 --index "$patch"
 fi
+scripts/normalize-container-name
+git add -u -- crates/media
 echo "$to" > UPSTREAM
 git add UPSTREAM
-git commit -q -m "Sync test support with craft-libs $short" -m "Upstream: $to"
+if ! git diff --cached --quiet; then
+  git commit -q -m "Sync test support and container naming with craft-libs $short" -m "Upstream: $to"
+fi
 echo "synced to $to"

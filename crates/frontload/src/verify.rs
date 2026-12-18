@@ -19,8 +19,8 @@ use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
-use craft_media::ByteSource;
-use craft_media::matroska::ebml::{Size, read_id, read_size};
+use frontload_containers::ByteSource;
+use frontload_containers::matroska::ebml::{Size, read_id, read_size};
 
 use crate::probe::{Error, sniff};
 
@@ -323,7 +323,7 @@ pub fn packets(path: &Path) -> Result<Vec<Track>, Error> {
 }
 
 fn mkv_packets(file: File) -> Result<Vec<Track>, Error> {
-    let mut d = craft_media::matroska::Demuxer::new(file).map_err(Error::Mkv)?;
+    let mut d = frontload_containers::matroska::Demuxer::new(file).map_err(Error::Mkv)?;
     let tick_ns = d.file().info.timestamp_scale;
     let mut tracks: Vec<Track> =
         d.tracks().iter().map(|t| Track { kind: format!("{:?}", t.kind).to_lowercase(), tick_ns, packets: Vec::new() }).collect();
@@ -336,7 +336,7 @@ fn mkv_packets(file: File) -> Result<Vec<Track>, Error> {
 }
 
 fn mp4_packets(file: File) -> Result<Vec<Track>, Error> {
-    let mp4 = craft_media::isobmff::open(&file).map_err(Error::Mp4)?;
+    let mp4 = frontload_containers::isobmff::open(&file).map_err(Error::Mp4)?;
     let mut tracks = Vec::new();
     for (i, t) in mp4.tracks.iter().enumerate() {
         let ts = t.timescale.max(1);

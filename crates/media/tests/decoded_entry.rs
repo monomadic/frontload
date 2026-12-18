@@ -1,6 +1,6 @@
 //! The sample description a decoder of an MP4 track takes, against the one its samples name.
 
-use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, Track, TrackConfig, WriteSample, WriterOptions, open};
+use frontload_containers::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, Track, TrackConfig, WriteSample, WriterOptions, open};
 use std::io::Cursor;
 
 /// The one video track of a movie written with `entry` and three samples.
@@ -17,7 +17,7 @@ fn track(entry: SampleEntry) -> Track {
 #[test]
 fn the_decoded_entry_is_the_one_the_first_sample_names() {
     let small = track(SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x28, 1, 2]], vec![vec![0x68, 3]], 4), 320, 240));
-    let large = track(SampleEntry::prores(craft_media::isobmff::FourCc(*b"apcn"), 1920, 1080));
+    let large = track(SampleEntry::prores(frontload_containers::isobmff::FourCc(*b"apcn"), 1920, 1080));
     let mut two = small.clone();
     two.entries.push(large.entries[0].clone());
     assert_ne!(two.entries[0], two.entries[1]);

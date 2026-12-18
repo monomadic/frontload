@@ -161,18 +161,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-media"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "craft-media-testkit",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "craft-media-testkit"
 version = "0.1.0"
 dependencies = [
@@ -311,13 +299,25 @@ dependencies = [
 name = "frontload"
 version = "0.1.0"
 dependencies = [
- "craft-media",
  "fastmkv",
+ "frontload-containers",
  "moover",
  "mp4tags",
  "reflink-copy",
  "rustix",
  "tempfile",
+]
+
+[[package]]
+name = "frontload-containers"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "craft-media-testkit",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

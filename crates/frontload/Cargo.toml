@@ -13,7 +13,7 @@ tempfile = "3"
 fastmkv = { path = "../fastmkv" }
 moover = { path = "../moover" }
 mp4tags = { path = "../mp4tags" }
-craft-media = { path = "../media", default-features = false, features = ["isobmff", "matroska"] }
+frontload-containers = { path = "../media", default-features = false, features = ["isobmff", "matroska"] }
 reflink-copy = "0.1"
 
 [lints]

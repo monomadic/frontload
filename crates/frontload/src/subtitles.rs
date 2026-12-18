@@ -40,8 +40,8 @@ fn is_matroska(path: &Path) -> Result<bool> {
     Ok(n == 4 && head == [0x1A, 0x45, 0xDF, 0xA3])
 }
 
-fn mkv_format(t: &craft_media::matroska::Track) -> Format {
-    use craft_media::matroska::Codec;
+fn mkv_format(t: &frontload_containers::matroska::Track) -> Format {
+    use frontload_containers::matroska::Codec;
     match &t.codec {
         Codec::SubRip => Format::SubRip,
         Codec::WebVtt => Format::WebVtt,
@@ -71,7 +71,7 @@ pub fn tracks(path: &Path) -> Result<Vec<Track>> {
             .tracks
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.kind == craft_media::matroska::TrackKind::Subtitle)
+            .filter(|(_, t)| t.kind == frontload_containers::matroska::TrackKind::Subtitle)
             .map(|(index, t)| Track {
                 index,
                 id: t.number,
@@ -85,13 +85,13 @@ pub fn tracks(path: &Path) -> Result<Vec<Track>> {
             .collect());
     }
     let file = File::open(path)?;
-    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
+    let m = frontload_containers::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
     let chapter_ids: Vec<u32> =
         m.tracks.iter().flat_map(|t| &t.references).filter(|(k, _)| k == b"chap").flat_map(|(_, ids)| ids.iter().copied()).collect();
     Ok(m.tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.kind == craft_media::isobmff::TrackKind::Subtitle && !chapter_ids.contains(&t.id))
+        .filter(|(_, t)| t.kind == frontload_containers::isobmff::TrackKind::Subtitle && !chapter_ids.contains(&t.id))
         .map(|(index, t)| {
             let entry = t.entries.first().map(|e| e.format.to_string()).unwrap_or_default();
             Track {
@@ -114,7 +114,7 @@ pub fn read(path: &Path, index: usize) -> Result<Subtitles> {
 }
 
 fn read_mkv(path: &Path, index: usize) -> Result<Subtitles> {
-    use craft_media::matroska::{Codec, Demuxer};
+    use frontload_containers::matroska::{Codec, Demuxer};
     let mut d = Demuxer::new(File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
     let Some(t) = d.tracks().get(index).cloned() else { return Err(Error::Unsupported(format!("there is no track {index}").into())) };
     let format = mkv_format(&t);
@@ -196,7 +196,7 @@ fn fill_ends(cues: &mut [Cue]) {
 
 fn read_mp4(path: &Path, index: usize) -> Result<Subtitles> {
     let file = File::open(path)?;
-    let m = craft_media::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
+    let m = frontload_containers::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
     let Some(t) = m.tracks.get(index) else { return Err(Error::Unsupported(format!("there is no track {index}").into())) };
     let entry = t.entries.first().map(|e| e.format.to_string()).unwrap_or_default();
     let format = mp4_format(&entry);

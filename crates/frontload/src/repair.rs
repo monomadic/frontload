@@ -640,7 +640,7 @@ fn read_mp4(path: &Path) -> Result<Mp4Scan> {
     } else if first_mdat.is_some_and(|m| m < moov_at) {
         r.problems.push(Problem::new(Kind::IndexAtEnd));
     }
-    let m = craft_media::isobmff::open(&f).map_err(|e| Error::Unsupported(e.into()))?;
+    let m = frontload_containers::isobmff::open(&f).map_err(|e| Error::Unsupported(e.into()))?;
     r.samples = m.tracks.iter().map(|t| t.samples.len() as u64).sum();
     // Samples of different tracks that claim the same bytes.
     let mut spans: Vec<(u64, u64)> =

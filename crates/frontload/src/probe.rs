@@ -1,6 +1,6 @@
 //! What a file is and how long it runs, with a Duration of 0 read as unknown.
 
-use craft_media::ByteSource;
+use frontload_containers::ByteSource;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -36,9 +36,9 @@ pub enum Error {
     /// The file is not MKV, WebM, MP4 or MOV.
     Unrecognised,
     /// The Matroska demuxer refused the file.
-    Mkv(craft_media::matroska::Error),
+    Mkv(frontload_containers::matroska::Error),
     /// The MP4 demuxer refused the file.
-    Mp4(craft_media::isobmff::Error),
+    Mp4(frontload_containers::isobmff::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -89,7 +89,7 @@ pub fn probe(path: &Path) -> Result<Info, Error> {
 }
 
 fn mkv_front(prefix: &[u8]) -> Option<Info> {
-    use craft_media::matroska::{
+    use frontload_containers::matroska::{
         ebml::{Children, float, uint},
         element_ids::{DOC_TYPE, DURATION, INFO, SEGMENT, TIMESTAMP_SCALE},
     };
@@ -216,7 +216,7 @@ pub fn probe_source(file: &impl ByteSource) -> Result<Info, Error> {
         if let Some(info) = mkv_front(prefix) {
             return Ok(info);
         }
-        let mkv = craft_media::matroska::open(file).map_err(Error::Mkv)?;
+        let mkv = frontload_containers::matroska::open(file).map_err(Error::Mkv)?;
         let container = if mkv.is_webm() { Container::WebM } else { Container::Mkv };
         Ok(Info { container, duration_ns: mkv.duration_ns().filter(|&d| d > 0) })
     } else {
@@ -226,7 +226,7 @@ pub fn probe_source(file: &impl ByteSource) -> Result<Info, Error> {
         if let Some(info) = mp4_front(file, prefix) {
             return Ok(info);
         }
-        let mp4 = craft_media::isobmff::open(file).map_err(Error::Mp4)?;
+        let mp4 = frontload_containers::isobmff::open(file).map_err(Error::Mp4)?;
         let container = if mp4.is_quicktime { Container::Mov } else { Container::Mp4 };
         let duration_ns = (mp4.duration > 0 && mp4.timescale > 0)
             .then(|| (u128::from(mp4.duration) * 1_000_000_000 / u128::from(mp4.timescale)).min(u128::from(u64::MAX)) as u64);

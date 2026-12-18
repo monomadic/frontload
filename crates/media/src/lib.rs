@@ -1,6 +1,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! Media containers and bit-level I/O for the Craft apps. Codecs are in other crates
-//! (`craft-audio`; video later), which depend on this one.
+//! Media containers and bit-level I/O for Frontload, forked from the media crate in
+//! [Craft Libs](https://github.com/storytold/craft-libs). Applications supply their own codecs.
 //!
 //! - `bitstream` (feature `bitstream`): MSB-first bit reader and writer, Exp-Golomb codes,
 //!   emulation-prevention escaping and NAL unit splitting.
@@ -61,7 +61,7 @@ pub use id::{CodecId, CodecParams, Container, PcmFormat, xiph_lace};
 pub use source::{ByteSource, ReadSeekSource};
 
 #[cfg(test)]
-extern crate self as craft_media;
+extern crate self as frontload_containers;
 
 #[cfg(test)]
 #[path = "../tests/main.rs"]

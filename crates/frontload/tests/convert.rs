@@ -130,13 +130,13 @@ fn matroska_becomes_mp4_with_every_packet_and_sidecars_for_the_rest() {
     for (x, y) in a.iter().zip(&c) {
         same(x, y, 50_000);
     }
-    let open = |p: &Path| craft_media::matroska::open(std::fs::File::open(p).unwrap()).unwrap();
+    let open = |p: &Path| frontload_containers::matroska::open(std::fs::File::open(p).unwrap()).unwrap();
     let (m0, m1) = (open(&src), open(&back));
     assert_eq!(m1.info.title.as_deref(), Some("Test film"));
-    let ids = |m: &craft_media::matroska::MkvFile| m.tracks.iter().map(|t| (t.uid, t.codec_id.clone(), t.language.clone())).collect::<Vec<_>>();
+    let ids = |m: &frontload_containers::matroska::MkvFile| m.tracks.iter().map(|t| (t.uid, t.codec_id.clone(), t.language.clone())).collect::<Vec<_>>();
     assert_eq!(ids(&m0), ids(&m1));
     let files =
-        |m: &craft_media::matroska::MkvFile| m.attachments.iter().map(|a| (a.name.clone(), a.media_type.clone(), a.data_size)).collect::<Vec<_>>();
+        |m: &frontload_containers::matroska::MkvFile| m.attachments.iter().map(|a| (a.name.clone(), a.media_type.clone(), a.data_size)).collect::<Vec<_>>();
     assert_eq!(files(&m0), files(&m1));
     for i in [3, 4] {
         let (x, y) = (frontload::subtitles::read(&src, i).unwrap(), frontload::subtitles::read(&back, i).unwrap());
@@ -207,9 +207,9 @@ fn pcm_and_timecode_from_a_mov() {
     for i in [0, 2] {
         same(&a[i], &b[i], 50_000);
     }
-    let mov = craft_media::isobmff::open(std::fs::File::open(&back).unwrap()).unwrap();
+    let mov = frontload_containers::isobmff::open(std::fs::File::open(&back).unwrap()).unwrap();
     let kinds: Vec<_> = mov.tracks.iter().map(|t| t.kind).collect();
-    use craft_media::isobmff::TrackKind;
+    use frontload_containers::isobmff::TrackKind;
     assert_eq!(kinds, [TrackKind::Video, TrackKind::Audio, TrackKind::Timecode]);
     assert!(mov.tracks[0].references.iter().any(|(k, ids)| &k.0 == b"tmcd" && ids == &[mov.tracks[2].id]), "{:?}", mov.tracks[0].references);
     let tags = frontload::tags::read(&back).unwrap();

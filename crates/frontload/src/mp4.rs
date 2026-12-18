@@ -3,12 +3,12 @@
 
 use std::io::{Read, Seek, Write};
 
-pub use craft_media::isobmff::{
+pub use frontload_containers::isobmff::{
     Brand, Chapter, CodecConfig, Edit, Error, Metadata, Mp4File, Result, Sample, SampleEntry, TimecodeConfig, Track, TrackConfig, TrackKind,
     WriteSample, WriterOptions, open,
 };
 
-use craft_media::isobmff::Mp4Writer;
+use frontload_containers::isobmff::Mp4Writer;
 
 #[path = "mp4_boxes.rs"]
 pub(crate) mod boxes;
