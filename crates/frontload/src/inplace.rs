@@ -130,10 +130,6 @@ pub fn journal_path(path: &Path) -> PathBuf {
     sibling(path, "frontload-journal")
 }
 
-fn clone_path(path: &Path) -> PathBuf {
-    sibling(path, "frontload-clone")
-}
-
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
@@ -242,18 +238,32 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn by_clone(path: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
-    let tmp = clone_path(path);
-    remove_if_there(&tmp)?;
-    reflink_copy::reflink(path, &tmp)?;
-    let done = edit_clone(path, &tmp, patches, stop);
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    done
+/// A private directory lets writers use create_new without deleting a sibling first.
+pub(crate) struct Stage {
+    _dir: tempfile::TempDir,
+    pub(crate) path: PathBuf,
 }
 
-fn edit_clone(path: &Path, tmp: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
+impl Stage {
+    pub(crate) fn beside(target: &Path) -> io::Result<Self> {
+        let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = tempfile::Builder::new().prefix(".frontload-").tempdir_in(parent)?;
+        let path = dir.path().join("media");
+        Ok(Self { _dir: dir, path })
+    }
+
+    pub(crate) fn publish(self, target: &Path) -> io::Result<()> {
+        fs::set_permissions(&self.path, fs::metadata(target)?.permissions())?;
+        File::open(&self.path)?.sync_all()?;
+        fs::rename(&self.path, target)?;
+        sync_dir(target)
+    }
+}
+
+fn by_clone(path: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
+    let stage = Stage::beside(path)?;
+    reflink_copy::reflink(path, &stage.path)?;
+    let tmp = &stage.path;
     let f = OpenOptions::new().read(true).write(true).open(tmp)?;
     current(&f, patches)?;
     for p in patches {
@@ -266,16 +276,9 @@ fn edit_clone(path: &Path, tmp: &Path, patches: &[Patch], stop: Option<Stop>) ->
     if stop == Some(Stop::BeforeSwap) {
         return Ok(());
     }
-    fs::rename(tmp, path)?;
-    sync_dir(path)?;
+    drop(f);
+    stage.publish(path)?;
     Ok(())
-}
-
-fn remove_if_there(p: &Path) -> io::Result<()> {
-    match fs::remove_file(p) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        r => r,
-    }
 }
 
 struct Entry {
@@ -372,7 +375,6 @@ fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>) -> R
 /// Finish any safe write to `path` that was interrupted. Every write runs this first; a reader
 /// should too, before trusting the file's metadata.
 pub fn recover(path: &Path) -> Result<Recovery> {
-    remove_if_there(&clone_path(path))?;
     let journal = journal_path(path);
     let mut bytes = Vec::new();
     match File::open(&journal) {
@@ -463,13 +465,31 @@ mod tests {
     }
 
     #[test]
+    fn failed_copy_cleans_only_its_own_stage() {
+        let (p, data) = file("collision");
+        let sibling = sibling(&p, "frontload-copy");
+        fs::write(&sibling, b"keep").unwrap();
+        let first = Stage::beside(&p).unwrap();
+        let mut staged = PathBuf::new();
+        let result = crate::tags::replace_with_copy(&p, |tmp| {
+            assert_ne!(tmp, first.path);
+            staged = tmp.to_owned();
+            fs::write(tmp, b"partial").unwrap();
+            Err("injected failure".into())
+        });
+        assert!(result.is_err());
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+        assert_eq!(fs::read(&p).unwrap(), data);
+    }
+
+    #[test]
     fn a_clean_write_lands_by_either_method() {
         for method in [None, Some(Method::Journal)] {
             let (p, data) = file(&format!("clean-{method:?}"));
             write_with(&p, &patches(), method, None).unwrap();
             assert_eq!(fs::read(&p).unwrap(), applied(data));
             assert!(!journal_path(&p).exists());
-            assert!(!clone_path(&p).exists());
         }
     }
 
@@ -489,7 +509,6 @@ mod tests {
             let want = if new { applied(data.clone()) } else { data.clone() };
             assert!(fs::read(&p).unwrap() == want, "{stop:?} left the file neither old nor new");
             assert!(!journal_path(&p).exists());
-            assert!(!clone_path(&p).exists());
             // And the next write still lands.
             write(&p, &patches()).unwrap();
             assert_eq!(fs::read(&p).unwrap(), applied(data));

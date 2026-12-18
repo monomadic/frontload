@@ -12,7 +12,7 @@
 
 - [x] Define editing versus normalization policy including reserve exhaustion. Test tail indexes and small reserves.
 - [x] Make probing lightweight with fallback for missing duration. Test read boundaries.
-- [ ] Centralize transaction staging, unique temporary paths, cleanup, synchronization and replacement. Test collisions and failure paths.
+- [x] Centralize transaction staging, unique temporary paths, cleanup, synchronization and replacement. Test collisions and failure paths.
 - [ ] Validate edited structure independently of layout before publication. Test invalid edits and rollback.
 - [ ] Instrument read calls, byte counts and offsets. Establish repeatable performance regression checks.
 

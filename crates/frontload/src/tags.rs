@@ -9,7 +9,7 @@
 //! such as `title` map to each system's own key through [`Names`], a table an app can extend.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::inplace;
 
@@ -377,28 +377,11 @@ fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
 
 // ---- Replacing a file with a checked copy ---------------------------------------------------
 
-/// Where a copy is made before it replaces `path`: beside it, so the rename stays on one
-/// file system.
-fn copy_path(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.frontload-copy"))
-}
-
 /// Make a copy with `make`, which must write and check it, then rename it over `path`. The
 /// copy is deleted if anything fails, and `path` is left as it was.
 pub(crate) fn replace_with_copy(path: &Path, make: impl FnOnce(&Path) -> std::result::Result<(), String>) -> Result<()> {
-    let tmp = copy_path(path);
-    let _ = fs::remove_file(&tmp);
-    let done = make(&tmp).and_then(|()| {
-        let perms = fs::metadata(path).map_err(|e| e.to_string())?.permissions();
-        fs::set_permissions(&tmp, perms).map_err(|e| e.to_string())?;
-        fs::File::open(&tmp).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        inplace::sync_dir(path).map_err(|e| e.to_string())
-    });
-    if let Err(why) = done {
-        let _ = fs::remove_file(&tmp);
-        return Err(Error::Copy(why));
-    }
+    let stage = inplace::Stage::beside(path)?;
+    make(&stage.path).map_err(Error::Copy)?;
+    stage.publish(path)?;
     Ok(())
 }

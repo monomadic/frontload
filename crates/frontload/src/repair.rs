@@ -178,14 +178,12 @@ pub fn repair(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
     if out.exists() {
         return Err(Error::Unsupported(format!("{} exists", out.display())));
     }
-    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = out.with_file_name(format!(".{name}.frontload-repair"));
-    let _ = std::fs::remove_file(&tmp);
+    let stage = crate::inplace::Stage::beside(out)?;
+    let tmp = stage.path.clone();
     let done = (|| {
         write_mkv(path, &tmp, &read)?;
         crate::mkv::copy::copy(&tmp, out, crate::mkv::copy::Options::default()).map_err(|e| Error::Copy(e.to_string()))
     })();
-    let _ = std::fs::remove_file(&tmp);
     done?;
     Ok(Repaired { fixed: read.problems, blocks_kept: read.blocks_kept, blocks_lost: read.blocks_lost })
 }
@@ -686,9 +684,8 @@ fn repair_mp4(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
     }
     // A salvage: a file that holds only what is there, with the moov saying so and at the end so
     // no offset moves, then the copy.
-    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = out.with_file_name(format!(".{name}.frontload-repair"));
-    let _ = std::fs::remove_file(&tmp);
+    let stage = crate::inplace::Stage::beside(out)?;
+    let tmp = stage.path.clone();
     let done = (|| -> Result<u64> {
         let mut src = File::open(path)?;
         let len = src.metadata()?.len();
@@ -749,7 +746,6 @@ fn repair_mp4(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
         crate::mp4::copy::copy(&tmp, out, crate::mp4::copy::Options::default()).map_err(copy_err)?;
         Ok(mended.samples_dropped)
     })();
-    let _ = std::fs::remove_file(&tmp);
     let dropped = done?;
     Ok(Repaired { fixed: scan.problems, blocks_kept: scan.samples - dropped, blocks_lost: dropped })
 }

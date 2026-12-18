@@ -8,6 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+tempfile = "3"
 fastmkv = { path = "../fastmkv" }
 moover = { path = "../moover" }
 mp4tags = { path = "../mp4tags" }

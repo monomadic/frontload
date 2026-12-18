@@ -316,6 +316,7 @@ dependencies = [
  "moover",
  "mp4tags",
  "reflink-copy",
+ "tempfile",
 ]
 
 [[package]]

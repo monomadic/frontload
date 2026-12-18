@@ -177,11 +177,6 @@ fn sidecar_path(dst: &Path, middle: &str, ext: &str) -> PathBuf {
     dst.with_file_name(format!("{stem}.{middle}.{ext}"))
 }
 
-fn temp_beside(dst: &Path, what: &str) -> PathBuf {
-    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    dst.with_file_name(format!(".{name}.frontload-{what}"))
-}
-
 /// Delete `paths` on the way out of a failed conversion.
 struct Cleanup(Vec<PathBuf>);
 
@@ -640,9 +635,8 @@ fn mkv_to_mp4(src: &Path, dst: &Path, mov: bool, opts: &Options) -> Result<Repor
 
     // Write the media, interleaved in half-second runs, to a file beside the destination, then
     // copy it into the policy layout.
-    let tmp = temp_beside(dst, "convert");
-    let _ = fs::remove_file(&tmp);
-    cleanup.0.push(tmp.clone());
+    let stage = crate::inplace::Stage::beside(dst)?;
+    let tmp = stage.path.clone();
     let mut wopts = WriterOptions::new(if mov { Brand::Mov } else { Brand::Mp4 });
     wopts.movie_timescale = movie_ts;
     let mut w = Mp4Writer::new(BufWriter::with_capacity(1 << 20, File::create_new(&tmp)?), wopts).map_err(|e| Error::Write(e.to_string()))?;
@@ -674,7 +668,6 @@ fn mkv_to_mp4(src: &Path, dst: &Path, mov: bool, opts: &Options) -> Result<Repor
     out.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
     cleanup.0.push(dst.to_path_buf());
     crate::mp4::copy::copy(&tmp, dst, Default::default()).map_err(|e| Error::Write(e.to_string()))?;
-    let _ = fs::remove_file(&tmp);
     let pcm = |p: &Planned| matches!(mkv.tracks[p.source].codec, Codec::Pcm { .. });
     let moved: Vec<(usize, usize)> = planned.iter().enumerate().filter(|(_, p)| !pcm(p)).map(|(k, p)| (p.source, k)).collect();
     check_packets(src, dst, &moved)?;
@@ -1151,9 +1144,8 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
         }
     }
 
-    let tmp = temp_beside(dst, "convert");
-    let _ = fs::remove_file(&tmp);
-    cleanup.0.push(tmp.clone());
+    let stage = crate::inplace::Stage::beside(dst)?;
+    let tmp = stage.path.clone();
     let mopts =
         MuxOptions { timestamp_scale: MKV_TICK_NS, writing_app: "frontload".into(), cluster_duration_ns: 2_000_000_000, ..Default::default() };
     let mut w = MkvWriter::new(BufWriter::with_capacity(1 << 20, File::create_new(&tmp)?), specs, mopts).map_err(|e| Error::Write(e.to_string()))?;
@@ -1185,7 +1177,6 @@ fn mp4_to_mkv(src: &Path, dst: &Path, opts: &Options) -> Result<Report> {
     w.finish().map_err(|e| Error::Write(e.to_string()))?.into_inner().map_err(|e| Error::Io(e.into_error()))?.sync_all()?;
     cleanup.0.push(dst.to_path_buf());
     crate::mkv::copy::copy(&tmp, dst, Default::default()).map_err(|e| Error::Write(e.to_string()))?;
-    let _ = fs::remove_file(&tmp);
     let moved: Vec<(usize, usize)> = planned.iter().enumerate().filter(|(_, p)| !p.joined).map(|(k, p)| (p.source, k)).collect();
     check_packets(src, dst, &moved)?;
     for (k, p) in planned.iter().enumerate().filter(|(_, p)| p.joined) {
