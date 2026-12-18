@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::tags::mp4::Bx;
+use crate::mp4::boxes::Bx;
 pub use crate::tags::{Error, Result, Written};
 
 /// Changes to one track. `None` leaves a field as it is.
@@ -188,7 +188,7 @@ fn change_mkv(path: &Path, changes: &Changes) -> Result<Written> {
 
 /// `trak` with `edit` made to it.
 fn edit_trak(trak: &mut Bx, edit: &Edit) -> Result<()> {
-    use crate::tags::mp4::{child, put};
+    use crate::mp4::boxes::{child, put};
     if edit.forced.is_some() {
         return Err(Error::Unsupported("an MP4 track has no forced flag".into()));
     }
@@ -221,8 +221,8 @@ fn edit_trak(trak: &mut Bx, edit: &Edit) -> Result<()> {
 }
 
 fn change_mp4(path: &Path, changes: &Changes) -> Result<Written> {
-    let plan = |body: &[u8], _family: crate::tags::Family, _wide: bool| -> Result<crate::chapters::Mp4Edit> {
-        let mut moov = crate::tags::mp4::parse(body)?;
+    let plan = |body: &[u8], _family: crate::tags::Family, _wide: bool| -> Result<crate::mp4::edit::Mp4Edit> {
+        let mut moov = crate::mp4::boxes::parse(body)?;
         let slots: Vec<usize> = moov.iter().enumerate().filter(|(_, b)| &b.kind == b"trak").map(|(i, _)| i).collect();
         for (i, e) in &changes.edits {
             let Some(at) = slots.get(*i) else { return Err(Error::Unsupported(format!("there is no track {i}"))) };
@@ -235,7 +235,7 @@ fn change_mp4(path: &Path, changes: &Changes) -> Result<Written> {
             let traks: Vec<Bx> = slots.iter().map(|at| moov[*at].clone()).collect();
             let gone: Vec<u32> = (0..traks.len())
                 .filter(|i| !order.contains(i))
-                .filter_map(|i| crate::tags::mp4::track_id(&traks[i]).and_then(|id| u32::try_from(id).ok()))
+                .filter_map(|i| crate::mp4::boxes::track_id(&traks[i]).and_then(|id| u32::try_from(id).ok()))
                 .collect();
             let mut kept: Vec<Bx> = order.iter().map(|i| traks[*i].clone()).collect();
             for t in &mut kept {
@@ -248,9 +248,9 @@ fn change_mp4(path: &Path, changes: &Changes) -> Result<Written> {
             moov.splice(first..first, kept);
         }
         let out: Vec<u8> = moov.iter().flat_map(Bx::bytes).collect();
-        Ok(crate::chapters::Mp4Edit { body: Box::new(move |_| Ok(out.clone())), samples: Vec::new() })
+        Ok(crate::mp4::edit::Mp4Edit { body: Box::new(move |_| Ok(out.clone())), samples: Vec::new() })
     };
-    crate::chapters::place(path, &plan)
+    crate::mp4::edit::place(path, &plan)
 }
 
 /// Take the removed tracks' IDs out of a track's `tref` entries, dropping entries and a `tref`
@@ -260,7 +260,7 @@ fn drop_references(trak: &mut Bx, gone: &[u32]) -> Result<()> {
         return Ok(());
     }
     let kids = trak.kids(0)?;
-    let tref = crate::tags::mp4::child(kids, b"tref", 0)?;
+    let tref = crate::mp4::boxes::child(kids, b"tref", 0)?;
     let mut kept = Vec::new();
     for r in tref.iter() {
         let ids: Vec<u8> = r.payload().as_chunks::<4>().0.iter().filter(|c| !gone.contains(&u32::from_be_bytes(**c))).flatten().copied().collect();

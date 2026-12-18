@@ -4,8 +4,10 @@
 //! after it, it is written there in place and the media does not move. Otherwise the file is
 //! copied with the edited `moov` in front, checked, and renamed over the original.
 
+use crate::mp4::boxes::{
+    Bx, child, family, fits_front, full_leaf, handler, header, latin1, malformed, meta_prefix, parse, put, put_header, read_at, top_level, track_id,
+};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::{Change, Error, Family, ImageFormat, Result, Scope, System, Tag, Tags, Value, Written, unsupported};
@@ -16,200 +18,10 @@ const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C
 /// `und`, packed as ISO 639-2 in a QuickTime language field.
 const UND: u16 = 0x55C4;
 
-fn malformed<T>(why: impl Into<String>) -> Result<T> {
-    Err(Error::Malformed(why.into()))
-}
-
-// ---- Boxes ----------------------------------------------------------------------------------
-
-/// A box's kind, header length and whole length, from the start of `b`, which has `rest`
-/// bytes left in its parent.
-pub(crate) fn header(b: &[u8], rest: u64) -> Result<([u8; 4], usize, u64)> {
-    if b.len() < 8 {
-        return malformed("a box header is cut short");
-    }
-    let kind = [b[4], b[5], b[6], b[7]];
-    let (hl, size) = match u32::from_be_bytes([b[0], b[1], b[2], b[3]]) {
-        0 => (8, rest),
-        1 => {
-            let Some(s) = b.get(8..16) else { return malformed("a 64-bit box header is cut short") };
-            (16, u64::from_be_bytes(s.try_into().unwrap_or_default()))
-        }
-        n => (8, u64::from(n)),
-    };
-    if size < hl as u64 || size > rest {
-        return malformed(format!("the {} box has a bad size", latin1(&kind)));
-    }
-    Ok((kind, hl, size))
-}
-
-pub(crate) fn latin1(k: &[u8]) -> String {
-    k.iter().map(|&c| c as char).collect()
-}
-
 /// A key's bytes in a four-character code, or `None` if it is not four Latin-1 characters.
 fn fourcc(key: &str) -> Option<[u8; 4]> {
     let b: Vec<u8> = key.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect::<Option<_>>()?;
     b.try_into().ok()
-}
-
-/// One box. `open` holds its children once something needs to look inside or change them.
-#[derive(Clone, Debug)]
-pub(crate) struct Bx {
-    pub(crate) kind: [u8; 4],
-    pub(crate) raw: Vec<u8>,
-    pub(crate) hl: usize,
-    pub(crate) open: Option<(Vec<u8>, Vec<Bx>)>,
-}
-
-impl Bx {
-    /// The stored payload; empty for a box made here.
-    pub(crate) fn payload(&self) -> &[u8] {
-        self.raw.get(self.hl..).unwrap_or_default()
-    }
-
-    pub(crate) fn new(kind: &[u8; 4], prefix: Vec<u8>, kids: Vec<Bx>) -> Bx {
-        Bx { kind: *kind, raw: Vec::new(), hl: 8, open: Some((prefix, kids)) }
-    }
-
-    pub(crate) fn leaf(kind: &[u8; 4], payload: &[u8]) -> Bx {
-        let mut raw = Vec::with_capacity(payload.len() + 8);
-        put_header(&mut raw, kind, payload.len() as u64);
-        raw.extend(payload);
-        Bx { kind: *kind, raw, hl: 8, open: None }
-    }
-
-    /// Open the box, `prefix` bytes in, and return its children.
-    pub(crate) fn kids(&mut self, prefix: usize) -> Result<&mut Vec<Bx>> {
-        if self.open.is_none() {
-            let p = self.payload();
-            let Some(pre) = p.get(..prefix) else { return malformed(format!("the {} box is cut short", latin1(&self.kind))) };
-            let kids = parse(&p[prefix..])?;
-            self.open = Some((pre.to_vec(), kids));
-        }
-        match &mut self.open {
-            Some((_, kids)) => Ok(kids),
-            None => malformed("a box could not be opened"),
-        }
-    }
-
-    pub(crate) fn bytes(&self) -> Vec<u8> {
-        match &self.open {
-            None => self.raw.clone(),
-            Some((prefix, kids)) => {
-                let body: Vec<u8> = prefix.iter().copied().chain(kids.iter().flat_map(Bx::bytes)).collect();
-                let mut out = Vec::with_capacity(body.len() + 16);
-                put_header(&mut out, &self.kind, body.len() as u64);
-                out.extend(body);
-                out
-            }
-        }
-    }
-}
-
-pub(crate) fn put_header(out: &mut Vec<u8>, kind: &[u8; 4], payload: u64) {
-    if payload + 8 <= u64::from(u32::MAX) {
-        out.extend(((payload + 8) as u32).to_be_bytes());
-        out.extend(kind);
-    } else {
-        out.extend(1u32.to_be_bytes());
-        out.extend(kind);
-        out.extend((payload + 16).to_be_bytes());
-    }
-}
-
-pub(crate) fn parse(body: &[u8]) -> Result<Vec<Bx>> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    while at < body.len() {
-        // Some writers end a list with a 32-bit zero.
-        if body.len() - at < 8 && body[at..].iter().all(|&b| b == 0) {
-            out.push(Bx { kind: [0; 4], raw: body[at..].to_vec(), hl: body.len() - at, open: None });
-            break;
-        }
-        let (kind, hl, size) = header(&body[at..], (body.len() - at) as u64)?;
-        let end = at + size as usize;
-        out.push(Bx { kind, raw: body[at..end].to_vec(), hl, open: None });
-        at = end;
-    }
-    Ok(out)
-}
-
-/// The bytes before a `meta` box's children: QuickTime's is a plain box, ISO's a full box.
-pub(crate) fn meta_prefix(payload: &[u8]) -> usize {
-    if payload.get(4..8) == Some(b"hdlr") { 0 } else { 4 }
-}
-
-/// A `meta` box's handler type.
-pub(crate) fn handler(meta: &Bx) -> Option<[u8; 4]> {
-    let parsed;
-    let kids = match &meta.open {
-        Some((_, kids)) => kids,
-        None => {
-            let p = meta.payload();
-            parsed = parse(p.get(meta_prefix(p)..)?).ok()?;
-            &parsed
-        }
-    };
-    let hdlr = kids.iter().find(|k| &k.kind == b"hdlr")?;
-    hdlr.payload().get(8..12)?.try_into().ok()
-}
-
-pub(crate) fn track_id(trak: &Bx) -> Option<u64> {
-    let kids = parse(trak.payload()).ok()?;
-    let tkhd = kids.iter().find(|k| &k.kind == b"tkhd")?;
-    let p = tkhd.payload();
-    let at = if p.first() == Some(&1) { 20 } else { 12 };
-    Some(u64::from(u32::from_be_bytes(p.get(at..at + 4)?.try_into().ok()?)))
-}
-
-// ---- Reading --------------------------------------------------------------------------------
-
-pub(crate) struct Top {
-    pub(crate) kind: [u8; 4],
-    pub(crate) offset: u64,
-    pub(crate) size: u64,
-}
-
-/// Both ordinary metadata and edits carrying samples must leave usable front padding.
-pub(crate) fn fits_front(tops: &[Top], at: usize, region: u64, used: u64) -> bool {
-    !tops[..at].iter().any(|t| &t.kind == b"mdat")
-        && !tops.iter().any(|t| &t.kind == b"moof")
-        && region.saturating_sub(used) >= crate::check::MIN_SPARE_ROOM
-}
-
-pub(crate) fn top_level(f: &mut File) -> Result<Vec<Top>> {
-    let len = f.metadata()?.len();
-    let mut out = Vec::new();
-    let mut at = 0u64;
-    while at < len {
-        if len - at < 8 {
-            return malformed(format!("{} stray bytes at the end", len - at));
-        }
-        let mut h = vec![0u8; (len - at).min(16) as usize];
-        f.seek(SeekFrom::Start(at))?;
-        f.read_exact(&mut h)?;
-        let (kind, _, size) = header(&h, len - at)?;
-        out.push(Top { kind, offset: at, size });
-        at += size;
-    }
-    Ok(out)
-}
-
-pub(crate) fn read_at(f: &mut File, at: u64, len: u64) -> Result<Vec<u8>> {
-    let Ok(n) = usize::try_from(len) else { return unsupported("a box too large to hold in memory") };
-    let mut buf = vec![0u8; n];
-    f.seek(SeekFrom::Start(at))?;
-    f.read_exact(&mut buf)?;
-    Ok(buf)
-}
-
-pub(crate) fn family(f: &mut File, tops: &[Top]) -> Result<Family> {
-    match tops.iter().find(|t| &t.kind == b"ftyp") {
-        Some(t) if t.size >= 12 => Ok(if read_at(f, t.offset + 8, 4)? == b"qt  " { Family::QuickTime } else { Family::Mp4 }),
-        Some(_) => Ok(Family::Mp4),
-        None => Ok(Family::QuickTime),
-    }
 }
 
 pub(super) fn read(path: &Path) -> Result<Tags> {
@@ -448,14 +260,6 @@ fn data_box(value: &Value) -> Bx {
     Bx::leaf(b"data", &p)
 }
 
-// ---- Editing --------------------------------------------------------------------------------
-
-pub(crate) fn full_leaf(kind: &[u8; 4], body: &[u8]) -> Bx {
-    let mut p = vec![0u8; 4];
-    p.extend(body);
-    Bx::leaf(kind, &p)
-}
-
 /// A `hdlr` for a metadata handler.
 fn hdlr(handler: &[u8; 4]) -> Bx {
     let mut b = 0u32.to_be_bytes().to_vec();
@@ -464,18 +268,6 @@ fn hdlr(handler: &[u8; 4]) -> Bx {
     b.extend([0; 8]);
     b.push(0);
     full_leaf(b"hdlr", &b)
-}
-
-/// The children of the box of `kind` in `kids`, made empty at the end when there is none.
-pub(crate) fn child<'a>(kids: &'a mut Vec<Bx>, kind: &[u8; 4], prefix: usize) -> Result<&'a mut Vec<Bx>> {
-    let i = match kids.iter().position(|k| &k.kind == kind) {
-        Some(i) => i,
-        None => {
-            kids.push(Bx::new(kind, vec![0; prefix], Vec::new()));
-            kids.len() - 1
-        }
-    };
-    kids[i].kids(prefix)
 }
 
 /// The children of the `meta` in `kids` with this handler, made when there is none.
@@ -495,24 +287,6 @@ fn meta_with<'a>(kids: &'a mut Vec<Bx>, handler_kind: &[u8; 4], full: bool) -> R
     // A box made here is open already, and its prefix is set.
     let prefix = if kids[i].open.is_some() { 0 } else { meta_prefix(kids[i].payload()) };
     kids[i].kids(prefix)
-}
-
-/// Replace the items `matches` picks with `new`, in the first one's place, or append `new`
-/// when none matches. With `new` as `None`, remove them all.
-pub(crate) fn put(items: &mut Vec<Bx>, matches: impl Fn(&Bx) -> bool, new: Option<Bx>) {
-    match (items.iter().position(&matches), new) {
-        (Some(first), Some(n)) => {
-            items[first] = n;
-            let mut i = 0;
-            items.retain(|b| {
-                let keep = i == first || !matches(b);
-                i += 1;
-                keep
-            });
-        }
-        (None, Some(n)) => items.push(n),
-        (_, None) => items.retain(|b| !matches(b)),
-    }
 }
 
 fn edit_moov(body: &[u8], changes: &[Change], family: Family) -> Result<Vec<u8>> {

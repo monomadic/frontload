@@ -168,7 +168,7 @@ impl From<std::io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn unsupported<T>(why: impl Into<String>) -> Result<T> {
+pub(crate) fn unsupported<T>(why: impl Into<String>) -> Result<T> {
     Err(Error::Unsupported(why.into()))
 }
 

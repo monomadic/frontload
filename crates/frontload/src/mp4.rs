@@ -10,9 +10,13 @@ pub use craft_media::isobmff::{
 
 use craft_media::isobmff::Mp4Writer;
 
+#[path = "mp4_boxes.rs"]
+pub(crate) mod boxes;
 /// Lossless copy with the `moov` at the front and spare room after it.
 #[path = "mp4_copy.rs"]
 pub mod copy;
+#[path = "mp4_edit.rs"]
+pub(crate) mod edit;
 
 /// Structural checks of finished MP4/MOV output: [`moover`].
 pub use moover as validate;

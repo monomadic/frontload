@@ -109,7 +109,7 @@ fn mkv_front(prefix: &[u8]) -> Option<Info> {
 
 // Skip large sample tables by size. A fragment index requires the full demuxer.
 fn mp4_front(src: &impl ByteSource, prefix: &[u8]) -> Option<Info> {
-    use crate::tags::mp4::header;
+    use crate::mp4::boxes::header;
     let (kind, hl, size) = header(prefix, src.len()).ok()?;
     if &kind != b"ftyp" || size < hl as u64 + 4 {
         return None;
