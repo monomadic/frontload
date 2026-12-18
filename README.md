@@ -121,3 +121,9 @@ patches are left for you to resolve, as with any merge.
 ## License
 
 MIT OR Apache-2.0, as upstream.
+
+## Validation and benchmarks
+
+- [Independent media fixtures and repeated edits](benchmarks/corpus.md)
+- [Streaming verification time and peak memory](benchmarks/verification.md)
+- [SMB folder scans, first seeks, edits and copies](benchmarks/storage.md)
