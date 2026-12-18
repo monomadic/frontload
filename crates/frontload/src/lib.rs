@@ -29,6 +29,7 @@ pub mod probe;
 pub mod verify;
 pub mod tags;
 pub mod chapters;
+pub mod convert;
 pub mod repair;
 pub mod subtitles;
 pub mod tracks;

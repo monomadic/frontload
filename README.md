@@ -58,7 +58,14 @@ sizes, a missing duration, a missing index) are always made; salvage fixes (a fi
 damaged stretches, clusters whose checksum fails) keep every complete block and are made only
 when asked. For MP4 and MOV the safe fixes are an index at the end or in fragments, a duration of 0,
 and HEVC tagged `hev1` when `hvc1` would do; a file cut short after its `moov` keeps the samples
-that are there, and bytes after the last box are left out. The repaired file is written in the policy layout and its packets checked. Every write recovers first, and `check`
+that are there, and bytes after the last box are left out.
+
+`frontload::convert` converts between Matroska and MP4/MOV without re-encoding: every video and
+audio packet keeps its bytes, and the conversion checks it. Codec configuration, timing, language,
+track names, text tags, the flat chapter list and text subtitles are translated. What the target
+cannot hold goes to sidecars named after the new file: a track of its own (`film.2.fre.mka`,
+`film.4.eng.sup`), the original subtitles when translating lost styling (`film.3.ger.ass`), and
+attachments, chapter editions and targeted tags in `film.extra.mkv`. The repaired file is written in the policy layout and its packets checked. Every write recovers first, and `check`
 reports a journal left behind.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
