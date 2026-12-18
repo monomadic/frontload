@@ -276,6 +276,22 @@ fn cluster_head(
     Ok(Some(whole))
 }
 
+fn write_checked(
+    dest: &Path,
+    write: impl FnOnce(&mut File) -> Result<()>,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let mut out = OpenOptions::new().write(true).create_new(true).open(dest)?;
+    let written = write(&mut out).and_then(|()| out.sync_all().map_err(Error::WriteFailed));
+    // On SMB, reopening while the writer is live can make the next packet scan slow.
+    drop(out);
+    let done = written.and_then(|()| validate(dest));
+    if done.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    done
+}
+
 impl Mkv {
     pub fn seating(&self) -> Seating {
         let s = &self.survey;
@@ -315,17 +331,7 @@ impl Mkv {
         padding: Padding,
         points: &[CuePoint],
     ) -> Result<()> {
-        let dest = dest.as_ref();
-        let mut out = OpenOptions::new().write(true).create_new(true).open(dest)?;
-        let done = self
-            .reseat_into(&mut out, padding, points)
-            .and_then(|_| out.sync_all().map_err(Error::WriteFailed))
-            .and_then(|_| crate::open(dest).map(|_| ()));
-        if done.is_err() {
-            drop(out);
-            let _ = std::fs::remove_file(dest);
-        }
-        done
+        self.reseat_checked(dest.as_ref(), padding, points, None)
     }
 
     /// [`Mkv::reseat`], with `blocks` added to the clusters as blocks of track `track`, which
@@ -335,24 +341,18 @@ impl Mkv {
     /// with a `PrevSize` are refused. A block more than 32 767 ticks from its cluster's start
     /// gets a cluster of its own, after that one.
     pub fn reseat_adding_blocks(&self, dest: impl AsRef<Path>, padding: Padding, track: u64, blocks: &[NewBlock]) -> Result<()> {
-        let dest = dest.as_ref();
-        let mut out = OpenOptions::new().write(true).create_new(true).open(dest)?;
-        let done = self
-            .reseat_into_adding(&mut out, padding, &[], Some(&(track, blocks.to_vec())))
-            .and_then(|_| out.sync_all().map_err(Error::WriteFailed))
-            .and_then(|_| crate::open(dest).map(|_| ()));
-        if done.is_err() {
-            drop(out);
-            let _ = std::fs::remove_file(dest);
-        }
-        done
+        self.reseat_checked(dest.as_ref(), padding, &[], Some(&(track, blocks.to_vec())))
     }
 
-    fn reseat_into(&self, out: &mut File, pad: Padding, points: &[CuePoint]) -> Result<()> {
-        self.reseat_into_adding(out, pad, points, None)
+    fn reseat_checked(&self, dest: &Path, padding: Padding, points: &[CuePoint], added: Option<&(u64, Vec<NewBlock>)>) -> Result<()> {
+        write_checked(
+            dest,
+            |out| self.reseat_into(out, padding, points, added),
+            |path| crate::open(path).map(|_| ()),
+        )
     }
 
-    fn reseat_into_adding(&self, out: &mut File, pad: Padding, points: &[CuePoint], added: Option<&(u64, Vec<NewBlock>)>) -> Result<()> {
+    fn reseat_into(&self, out: &mut File, pad: Padding, points: &[CuePoint], added: Option<&(u64, Vec<NewBlock>)>) -> Result<()> {
         let s = &self.survey;
         let mut src = File::open(&self.path)?;
         let old_start = s.segment.data_offset();
@@ -722,4 +722,45 @@ fn copy(src: &mut File, out: &mut File, from: u64, len: u64) -> Result<()> {
         return refuse(Kind::Malformed, "the original is shorter than it was");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_starts_after_the_writer_closes() {
+        let path = std::env::temp_dir().join(format!("fastmkv-close-{}.mkv", std::process::id()));
+        let result = write_checked(
+            &path,
+            |out| {
+                // The lock lives exactly as long as the write handle.
+                out.try_lock().unwrap();
+                out.write_all(b"invalid")?;
+                Ok(())
+            },
+            |dest| {
+                let reader = File::open(dest)?;
+                reader.try_lock().expect("writer still open during validation");
+                crate::open(dest).map(|_| ())
+            },
+        );
+        assert!(matches!(result, Err(Error::Refused(_))));
+        assert!(!path.exists(), "failed validation left a partial output");
+    }
+
+    #[test]
+    fn failed_write_skips_validation_and_removes_partial_output() {
+        let path = std::env::temp_dir().join(format!("fastmkv-fail-{}.mkv", std::process::id()));
+        let result = write_checked(
+            &path,
+            |out| {
+                out.write_all(b"partial")?;
+                Err(Error::WriteFailed(std::io::Error::other("injected")))
+            },
+            |_| panic!("validated a failed write"),
+        );
+        assert!(matches!(result, Err(Error::WriteFailed(_))));
+        assert!(!path.exists());
+    }
 }

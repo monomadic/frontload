@@ -235,6 +235,7 @@ fn the_destination_is_never_overwritten() {
     let dst = write("exists-dst", b"something the user has");
     let mkv = fastmkv::open(&src.0).unwrap();
     assert!(mkv.reseat(&dst.0, Padding::default()).is_err());
+    assert!(mkv.reseat_adding_blocks(&dst.0, Padding::default(), 2, &[]).is_err());
     assert_eq!(std::fs::read(&dst.0).unwrap(), b"something the user has");
 }
 

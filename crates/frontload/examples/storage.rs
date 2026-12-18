@@ -1,5 +1,5 @@
 //! Backend for scripts/storage-bench.py. Only edits private copies in a fresh directory.
-use frontload::{edit, mkv, mp4, tags};
+use frontload::{edit, mkv, mp4, subtitles, tags};
 use std::{
     fs::{self, File},
     path::Path,
@@ -97,6 +97,18 @@ fn main() -> Result<()> {
             let status=std::process::Command::new("python3").args(["-c","import resource,subprocess,sys;subprocess.run(sys.argv[1:],check=True); print('peak RSS',resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)"]).arg(exe).arg(&path).arg(&dst).status()?;
             if !status.success() {
                 return Err("verification failed".into());
+            }
+            if mkv {
+                let subs = subtitles::parse("1\n00:00:01,000 --> 00:00:02,000\nTower\n", subtitles::Format::SubRip)?;
+                timed("subtitle", || Ok(subtitles::add(&dst, &subs, &Default::default())?))?;
+                let added = subtitles::read(&dst, 1)?;
+                if added.cues.len() != 1
+                    || added.cues[0].text != "Tower"
+                    || added.cues[0].start_ns != 1_000_000_000
+                    || added.cues[0].end_ns != 2_000_000_000
+                {
+                    return Err("subtitle did not round-trip".into());
+                }
             }
             fs::remove_file(dst)?;
         }

@@ -6,7 +6,64 @@ The harness generates local inputs, normalizes their layout, creates a temporary
 directory on the selected volume and removes it after the run. Only those temporary
 copies are edited. Timing uses the release build.
 
-## Tower measurements
+## Tower rerun after closing MKV writers before validation
+
+The median checked MKV copy took **1.273 s**, down from **3.665 s** in the
+paired baseline. That puts MKV within 3% of MP4 throughput on this run. Adding a
+subtitle took **1.263 s**, down from **4.227 s**.
+
+| Operation | Baseline median | Fixed median | Change |
+|---|---:|---:|---:|
+| Checked MKV copy | 6.48 MiB/s | 18.65 MiB/s | 2.88× throughput |
+| Add one MKV subtitle track | 4,226.967 ms | 1,262.716 ms | 70.1% less time |
+| Checked MP4 copy, unchanged code | 17.99 MiB/s | 19.17 MiB/s | 6.5% higher throughput |
+
+Both runs used the same generated inputs and the same benchmark harness. The
+baseline used the library at `9a35cf6`. The second build changed the MKV writer
+lifetime only. In both MKV paths the writer now syncs and closes before the
+structural validator opens the new file. All packet and inventory checks remain.
+The baseline ran first. Network and caching effects can vary between trials.
+
+An earlier alternating test on the same share timed the first verification
+separately. Its median fell from 2,399 ms to 24 ms when the writer closed before
+validation. The outputs were byte-identical. The exact SMB caching mechanism
+was not measured.
+
+### Matched runs on 2026-12-19
+
+Each row gives all three timings in milliseconds, in run order. MP4 and MKV
+inputs were 24,944,269 and 24,899,246 bytes respectively. The original fixture
+and timing details are below.
+
+| Operation | Baseline | Fixed |
+|---|---|---|
+| MKV checked copy | 4231.905 / 3665.089 / 3245.050 | 1283.345 / 1273.116 / 885.210 |
+| MKV subtitle insertion | 4018.941 / 4836.261 / 4226.967 | 1262.716 / 1479.914 / 1209.364 |
+| MP4 checked copy | 1760.943 / 1322.035 / 954.899 | 899.143 / 1241.080 / 1245.540 |
+| MKV filesystem copy and sync | 2605.691 / 1856.540 / 2144.084 | 2109.961 / 2192.573 / 2212.534 |
+| MP4 filesystem copy and sync | 2650.515 / 2377.289 / 1983.747 | 1794.615 / 2441.495 / 2565.005 |
+
+After the independent verification of each checked MKV copy, the harness times
+`subtitles::add` on that copy. It inserts one SubRip cue from 1 to 2 seconds.
+The timer includes internal packet checks, validation and replacement. A separate
+read then checks cue count, text and timing. All six subtitle checks passed.
+All twelve additional copy verifications reported zero differences.
+
+### Other fixed-build measurements
+
+| Operation | MP4 | MKV |
+|---|---|---|
+| Read all tags, ms | 18.129 / 5.987 / 4.144 | 20.681 / 6.554 / 9.168 |
+| First seek per open, ms | 6.051 / 0.057 / 0.063 | 75.176 / 0.097 / 0.094 |
+| Journaled title edit, ms | 334.527 / 408.723 / 338.065 | 410.838 / 329.625 / 251.181 |
+| Additional verification, ms | 18.601 / 22.390 / 22.417 | 23.182 / 24.304 / 23.232 |
+| Verifier peak RSS, bytes | 2211840 / 2293760 / 2293760 | 2752512 / 2605056 / 2605056 |
+
+The fixed build scanned 1,000 files in 34.832, 32.799 and 32.910 seconds.
+The median was 30.4 files/s, close to the original 30.5 files/s. Only the fixed
+build ran the full folder scan in this comparison.
+
+## Original Tower measurements
 
 Three sequential trials over SMB on 2026-12-19. Each format contained the same
 30 seconds of synthetic 1280 × 720 H.264 video at 25 fps with a keyframe each second.
@@ -41,7 +98,7 @@ differences. Peak resident bytes for those verifier processes were 2,244,608 /
 measured using macOS getrusage. See [long-file results](verification.md) for
 a packet-count stress test.
 
-## Folder scans
+### Original folder scans
 
 The benchmark creates 500 files per format from two normalized three-second
 160 × 90 fixtures. Each timed pass lists the same directory and serially probes
