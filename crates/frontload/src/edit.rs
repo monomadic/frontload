@@ -1,0 +1,188 @@
+//! Preview and apply tags, track changes and chapters as one transaction.
+use crate::{
+    chapters, inplace,
+    mp4::edit::{self, Mp4Edit, Placement},
+    tags::{self, Error, Result, Written},
+    tracks,
+};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct Changes {
+    pub tags: Vec<tags::Change>,
+    pub tracks: tracks::Changes,
+    pub chapters: Option<chapters::Chapters>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Unchanged,
+    InPlace,
+    Copy,
+}
+
+#[derive(Debug)]
+pub struct Plan {
+    pub method: Method,
+    /// Logical patch bytes or estimated full output bytes for a copy.
+    pub bytes_changed: u64,
+    /// Estimated workspace, counting journal bytes but excluding filesystem overhead.
+    pub temporary_bytes: u64,
+    pub remaining_reserve: u64,
+    pub warnings: Vec<String>,
+    path: PathBuf,
+    identity: [u64; 5],
+    changes: Changes,
+}
+
+fn identity(path: &Path) -> Result<[u64; 5]> {
+    let m = fs::metadata(path)?;
+    Ok([m.dev(), m.ino(), m.len(), m.mtime() as u64, m.mtime_nsec() as u64])
+}
+
+impl Changes {
+    fn movie(&self, body: &[u8], family: tags::Family, wide: bool) -> Result<Mp4Edit> {
+        let tagged = tags::mp4::edit_moov(body, &self.tags, family)?;
+        let tracks = tracks::plan_mp4(&tagged, &self.tracks)?;
+        match &self.chapters {
+            None => Ok(tracks),
+            Some(c) => chapters::plan_mp4(&(tracks.body)(0)?, c, family, wide),
+        }
+    }
+
+    fn matroska(&self, path: &Path) -> Result<fastmkv::Mkv> {
+        let mut file = fastmkv::open(path).map_err(|e| Error::Malformed(e.into()))?;
+        tags::stage(&mut file, &self.tags)?;
+        if self.tracks.order.is_some() || !self.tracks.edits.is_empty() {
+            if let Some(order) = &self.tracks.order {
+                let count = crate::mkv::open_with(fs::File::open(path)?, &crate::mkv::OpenOptions { index: false, ..Default::default() })
+                    .map_err(|e| Error::Malformed(e.into()))?
+                    .tracks
+                    .len();
+                if order.len() != count || order.iter().any(|i| *i >= count) {
+                    return Err(Error::Unsupported("Matroska needs a permutation of every track".into()));
+                }
+            }
+            tracks::stage(&mut file, &self.tracks).map_err(Error::Unsupported)?;
+        }
+        if let Some(c) = &self.chapters {
+            file.set_chapters((!c.editions.is_empty()).then(|| chapters::matroska_body(&c.editions))).map_err(|e| Error::Unsupported(e.into()))?;
+        }
+        Ok(file)
+    }
+
+    /// Read metadata and plan without writing media. Resolve pending journals first.
+    pub fn plan(&self, path: &Path) -> Result<Plan> {
+        inplace::recover(path).map_err(Error::InPlace)?;
+        tracks::validate_changes(&self.tracks)?;
+        let id = identity(path)?;
+        let mut warnings = Vec::new();
+        let mkv = crate::probe::sniff(&mut fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
+        let placement = if mkv {
+            let file = self.matroska(path)?;
+            match file.plan() {
+                Ok(p) if p.new_len == p.old_len => {
+                    let room = void_after(&file, &p);
+                    Placement::Fits(p.patches.into_iter().map(|p| inplace::Patch::new(p.offset, p.bytes)).collect(), room)
+                }
+                Ok(p) => Placement::Copy(p.new_len.saturating_sub(p.old_len)),
+                Err(e) if e.kind() == Some(fastmkv::Kind::NeedsReseat) => Placement::Copy(0),
+                Err(e) => return Err(Error::Unsupported(e.into())),
+            }
+        } else {
+            if self.tracks.order.is_some() {
+                warnings.push("Reordering or omitting tracks keeps the original media bytes".into());
+            }
+            edit::prepare(path, &|b, f, w| self.movie(b, f, w))?
+        };
+        let (method, bytes_changed, temporary_bytes, remaining_reserve) = match placement {
+            Placement::Fits(p, r) if p.is_empty() => (Method::Unchanged, 0, 0, r),
+            Placement::Fits(p, r) => {
+                let n = p.iter().map(|p| p.bytes.len() as u64).sum::<u64>();
+                if r < crate::check::MIN_SPARE_ROOM {
+                    warnings.push("Little front padding remains".into());
+                }
+                (Method::InPlace, n, 40 + 12 * p.len() as u64 + 2 * n, r)
+            }
+            Placement::Copy(n) => {
+                warnings.push("A full copy is required. Size and remaining reserve are estimates".into());
+                let r = if mkv { fastmkv::Padding::default().tags } else { crate::mp4::DEFAULT_METADATA_ROOM };
+                let size = id[2].saturating_add(n).saturating_add(r);
+                (Method::Copy, size, size, r)
+            }
+        };
+        Ok(Plan { path: path.to_owned(), identity: id, changes: self.clone(), method, bytes_changed, temporary_bytes, remaining_reserve, warnings })
+    }
+}
+
+// Sum front Voids that survive and those produced by the staged element replacements.
+fn void_after(file: &fastmkv::Mkv, plan: &fastmkv::Plan) -> u64 {
+    let end = file.survey.cluster_offsets.first().copied().unwrap_or(plan.old_len);
+    let mut room = file
+        .survey
+        .elements
+        .iter()
+        .filter(|e| {
+            e.id == fastmkv::ebml::VOID
+                && e.offset < end
+                && !plan.patches.iter().any(|p| p.offset < e.end() && p.offset + p.bytes.len() as u64 > e.offset)
+        })
+        .map(|e| e.end() - e.offset)
+        .sum::<u64>();
+    for p in &plan.patches {
+        if p.offset < end
+            && let Ok(kids) = fastmkv::ebml::children(&p.bytes, 0)
+        {
+            room += kids.iter().filter(|e| e.id == fastmkv::ebml::VOID).map(|e| e.whole.len() as u64).sum::<u64>();
+        }
+    }
+    room
+}
+
+impl Plan {
+    pub fn apply(self) -> Result<Written> {
+        let path = &self.path;
+        inplace::recover(path).map_err(Error::InPlace)?;
+        if identity(path)? != self.identity {
+            return Err(Error::InPlace(inplace::Error::Changed { offset: 0 }));
+        }
+        let c = &self.changes;
+        if !crate::probe::sniff(&mut fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))? {
+            return edit::place(path, &|b, f, w| c.movie(b, f, w));
+        }
+        let file = c.matroska(path)?;
+        match crate::mkv::plan_and_write(&file) {
+            Ok(None) => Ok(Written::Unchanged),
+            Ok(Some(m)) => Ok(Written::InPlace(m)),
+            Err(crate::mkv::Planned::InPlace(e)) => Err(Error::InPlace(e)),
+            Err(crate::mkv::Planned::Refused(e)) => Err(Error::Unsupported(e.into())),
+            Err(crate::mkv::Planned::NeedsCopy) => {
+                tags::replace_with_copy(path, |tmp| {
+                    file.reseat(tmp, fastmkv::Padding::default())?;
+                    if let Some(ch) = &c.chapters {
+                        let mut copy = fastmkv::open(tmp)?;
+                        copy.set_chapters((!ch.editions.is_empty()).then(|| chapters::matroska_body(&ch.editions)))?;
+                        copy.plan()?.apply()?;
+                    }
+                    let before = crate::verify::packets(path)?;
+                    let after = crate::verify::packets(tmp)?;
+                    if before.len() != after.len()
+                        || !after.iter().enumerate().all(|(i, t)| {
+                            before
+                                .get(c.tracks.order.as_ref().map_or(i, |o| o.get(i).copied().unwrap_or(usize::MAX)))
+                                .is_some_and(|b| b.packets == t.packets)
+                        })
+                    {
+                        return Err("combined edit changed media packets".into());
+                    }
+                    Ok(())
+                })?;
+                Ok(Written::Copied)
+            }
+        }
+    }
+}

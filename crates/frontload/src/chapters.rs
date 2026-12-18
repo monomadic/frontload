@@ -414,7 +414,7 @@ fn chapter_trak(id: u32, titles: &[&str], starts: &[u64], duration: u64, (ts, qt
     Bx::new(b"trak", Vec::new(), kids)
 }
 
-fn plan_mp4(moov_body: &[u8], chapters: &Chapters, family: Family, wide: bool) -> Result<Mp4Edit> {
+pub(crate) fn plan_mp4(moov_body: &[u8], chapters: &Chapters, family: Family, wide: bool) -> Result<Mp4Edit> {
     if chapters.editions.len() > 1 || chapters.editions.iter().any(|e| e.chapters.iter().any(|c| !c.children.is_empty())) {
         return Err(Error::Unsupported("an MP4 holds one flat chapter list: pass one edition without nested chapters, or use marks()".into()));
     }

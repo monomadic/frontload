@@ -41,6 +41,11 @@ pub struct Changes {
 /// blocks would stay in the clusters; reordering Matroska tracks only reorders their entries.
 pub fn change(path: &Path, changes: &Changes) -> Result<Written> {
     crate::inplace::recover(path).map_err(Error::InPlace)?;
+    validate_changes(changes)?;
+    if is_matroska(path)? { change_mkv(path, changes) } else { change_mp4(path, changes) }
+}
+
+pub(crate) fn validate_changes(changes: &Changes) -> Result<()> {
     if let Some(order) = &changes.order {
         if order.is_empty() {
             return Err(Error::Unsupported("at least one track must remain".into()));
@@ -59,9 +64,8 @@ pub fn change(path: &Path, changes: &Changes) -> Result<Written> {
             return Err(Error::Unsupported("a track name cannot hold a NUL".into()));
         }
     }
-    if is_matroska(path)? { change_mkv(path, changes) } else { change_mp4(path, changes) }
+    Ok(())
 }
-
 fn is_matroska(path: &Path) -> Result<bool> {
     use std::io::Read;
     let mut head = [0u8; 4];
@@ -126,7 +130,7 @@ fn edit_entry(whole: &[u8], edit: &Edit) -> std::result::Result<Vec<u8>, crate::
     Ok(ebml::element(ebml::TRACK_ENTRY, width, &body).unwrap_or_else(|| ebml::element_min(ebml::TRACK_ENTRY, &body)))
 }
 
-fn stage(mkv: &mut fastmkv::Mkv, changes: &Changes) -> std::result::Result<(), crate::Cause> {
+pub(crate) fn stage(mkv: &mut fastmkv::Mkv, changes: &Changes) -> std::result::Result<(), crate::Cause> {
     let mut failed = None;
     mkv.edit_track_entries(|entries| {
         for (i, e) in &changes.edits {
@@ -221,36 +225,37 @@ fn edit_trak(trak: &mut Bx, edit: &Edit) -> Result<()> {
 }
 
 fn change_mp4(path: &Path, changes: &Changes) -> Result<Written> {
-    let plan = |body: &[u8], _family: crate::tags::Family, _wide: bool| -> Result<crate::mp4::edit::Mp4Edit> {
-        let mut moov = crate::mp4::boxes::parse(body)?;
-        let slots: Vec<usize> = moov.iter().enumerate().filter(|(_, b)| &b.kind == b"trak").map(|(i, _)| i).collect();
-        for (i, e) in &changes.edits {
-            let Some(at) = slots.get(*i) else { return Err(Error::Unsupported(format!("there is no track {i}").into())) };
-            edit_trak(&mut moov[*at], e)?;
+    crate::mp4::edit::place(path, &|body, _, _| plan_mp4(body, changes))
+}
+
+pub(crate) fn plan_mp4(body: &[u8], changes: &Changes) -> Result<crate::mp4::edit::Mp4Edit> {
+    let mut moov = crate::mp4::boxes::parse(body)?;
+    let slots: Vec<usize> = moov.iter().enumerate().filter(|(_, b)| &b.kind == b"trak").map(|(i, _)| i).collect();
+    for (i, e) in &changes.edits {
+        let Some(at) = slots.get(*i) else { return Err(Error::Unsupported(format!("there is no track {i}").into())) };
+        edit_trak(&mut moov[*at], e)?;
+    }
+    if let Some(order) = &changes.order {
+        if let Some(i) = order.iter().find(|i| **i >= slots.len()) {
+            return Err(Error::Unsupported(format!("there is no track {i}").into()));
         }
-        if let Some(order) = &changes.order {
-            if let Some(i) = order.iter().find(|i| **i >= slots.len()) {
-                return Err(Error::Unsupported(format!("there is no track {i}").into()));
-            }
-            let traks: Vec<Bx> = slots.iter().map(|at| moov[*at].clone()).collect();
-            let gone: Vec<u32> = (0..traks.len())
-                .filter(|i| !order.contains(i))
-                .filter_map(|i| crate::mp4::boxes::track_id(&traks[i]).and_then(|id| u32::try_from(id).ok()))
-                .collect();
-            let mut kept: Vec<Bx> = order.iter().map(|i| traks[*i].clone()).collect();
-            for t in &mut kept {
-                drop_references(t, &gone)?;
-            }
-            // The kept tracks take the first slots, in their new order.
-            let first = slots.first().copied().unwrap_or(moov.len());
-            moov.retain(|b| &b.kind != b"trak");
-            let first = first.min(moov.len());
-            moov.splice(first..first, kept);
+        let traks: Vec<Bx> = slots.iter().map(|at| moov[*at].clone()).collect();
+        let gone: Vec<u32> = (0..traks.len())
+            .filter(|i| !order.contains(i))
+            .filter_map(|i| crate::mp4::boxes::track_id(&traks[i]).and_then(|id| u32::try_from(id).ok()))
+            .collect();
+        let mut kept: Vec<Bx> = order.iter().map(|i| traks[*i].clone()).collect();
+        for t in &mut kept {
+            drop_references(t, &gone)?;
         }
-        let out: Vec<u8> = moov.iter().flat_map(Bx::bytes).collect();
-        Ok(crate::mp4::edit::Mp4Edit { body: Box::new(move |_| Ok(out.clone())), samples: Vec::new() })
-    };
-    crate::mp4::edit::place(path, &plan)
+        // The kept tracks take the first slots, in their new order.
+        let first = slots.first().copied().unwrap_or(moov.len());
+        moov.retain(|b| &b.kind != b"trak");
+        let first = first.min(moov.len());
+        moov.splice(first..first, kept);
+    }
+    let out: Vec<u8> = moov.iter().flat_map(Bx::bytes).collect();
+    Ok(crate::mp4::edit::Mp4Edit { body: Box::new(move |_| Ok(out.clone())), samples: Vec::new() })
 }
 
 /// Take the removed tracks' IDs out of a track's `tref` entries, dropping entries and a `tref`

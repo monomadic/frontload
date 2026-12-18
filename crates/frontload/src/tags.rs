@@ -353,8 +353,7 @@ fn simple(s: &fastmkv::SimpleTag, scope: Scope) -> Tag {
     }
 }
 
-fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
-    let mut mkv = fastmkv::open(path).map_err(|e| Error::Unsupported(e.into()))?;
+pub(crate) fn stage(mkv: &mut fastmkv::Mkv, changes: &[Change]) -> Result<()> {
     for c in changes {
         let r = match c {
             Change::Set { system: System::Matroska, scope: Scope::File, key, value: Value::Text(v) } => mkv.set(key, v),
@@ -367,6 +366,11 @@ fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
         };
         r.map_err(|e| Error::Unsupported(e.into()))?;
     }
+    Ok(())
+}
+fn write_mkv(path: &Path, changes: &[Change]) -> Result<Written> {
+    let mut mkv = fastmkv::open(path).map_err(|e| Error::Unsupported(e.into()))?;
+    stage(&mut mkv, changes)?;
     match crate::mkv::plan_and_write(&mkv) {
         Ok(None) => Ok(Written::Unchanged),
         Ok(Some(m)) => Ok(Written::InPlace(m)),

@@ -26,6 +26,7 @@ pub type Cause = Box<dyn std::error::Error + Send + Sync>;
 pub mod chapters;
 pub mod check;
 pub mod convert;
+pub mod edit;
 pub mod inplace;
 pub mod mkv;
 pub mod mp4;

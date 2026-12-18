@@ -289,7 +289,7 @@ fn meta_with<'a>(kids: &'a mut Vec<Bx>, handler_kind: &[u8; 4], full: bool) -> R
     kids[i].kids(prefix)
 }
 
-fn edit_moov(body: &[u8], changes: &[Change], family: Family) -> Result<Vec<u8>> {
+pub(crate) fn edit_moov(body: &[u8], changes: &[Change], family: Family) -> Result<Vec<u8>> {
     let mut moov = parse(body)?;
     for c in changes {
         let (system, scope, key, value) = match c {

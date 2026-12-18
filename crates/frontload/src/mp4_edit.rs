@@ -48,10 +48,12 @@ pub(crate) struct Mp4Edit {
 /// A `moov` edit that may add media: the new `moov` body given where `samples` will be.
 pub(crate) type Planner<'a> = &'a dyn Fn(&[u8], Family, bool) -> Result<Mp4Edit>;
 
-/// Make the edit `plan` gives in place, with its samples in an `mdat` at the end of the spare
-/// room after the `moov`. When it does not fit, nothing is written and the result is how many
-/// bytes of room it needs.
-pub(crate) fn place_in_room(path: &Path, plan: Planner<'_>) -> Result<std::result::Result<Written, u64>> {
+pub(crate) enum Placement {
+    Fits(Vec<Patch>, u64),
+    Copy(u64),
+}
+
+pub(crate) fn prepare(path: &Path, plan: Planner<'_>) -> Result<Placement> {
     let mut f = File::open(path)?;
     let tops = top_level(&mut f)?;
     let fam = family(&mut f, &tops)?;
@@ -70,13 +72,16 @@ pub(crate) fn place_in_room(path: &Path, plan: Planner<'_>) -> Result<std::resul
     put_header(&mut new, b"moov", probe.len() as u64);
     let n = new.len() as u64 + probe.len() as u64;
     let mdat = if edit.samples.is_empty() { 0 } else { edit.samples.len() as u64 + 8 };
+    if mdat == 0 && probe == raw[hl..] {
+        return Ok(Placement::Fits(vec![], region - moov.size));
+    }
     if !crate::mp4::boxes::fits_front(&tops, at, region, n + mdat) {
-        return Ok(Err(n + mdat));
+        return Ok(Placement::Copy(n + mdat));
     }
     let mdat_at = moov.offset + region - mdat;
     let body = (edit.body)(mdat_at + 8)?;
     if mdat == 0 && body == raw[hl..] {
-        return Ok(Ok(Written::Unchanged));
+        return Ok(Placement::Fits(vec![], region - moov.size));
     }
     new.extend(&body);
     if n + mdat < region {
@@ -91,7 +96,15 @@ pub(crate) fn place_in_room(path: &Path, plan: Planner<'_>) -> Result<std::resul
         let old = read_at(&mut f, mdat_at, mdat)?;
         patches.push(Patch::expecting(mdat_at, old, m));
     }
-    drop(f);
+    Ok(Placement::Fits(patches, region - n - mdat))
+}
+
+fn place_in_room(path: &Path, plan: Planner<'_>) -> Result<std::result::Result<Written, u64>> {
+    let patches = match prepare(path, plan)? {
+        Placement::Copy(n) => return Ok(Err(n)),
+        Placement::Fits(p, _) if p.is_empty() => return Ok(Ok(Written::Unchanged)),
+        Placement::Fits(p, _) => p,
+    };
     let method = inplace::write_container(path, &patches).map_err(Error::InPlace)?;
     Ok(Ok(Written::InPlace(method)))
 }

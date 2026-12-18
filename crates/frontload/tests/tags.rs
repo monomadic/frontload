@@ -265,3 +265,50 @@ fn edit_errors_keep_typed_causes() {
     let err = frontload::chapters::read(&p).unwrap_err();
     assert!(err.source().unwrap().is::<frontload::mp4::Error>());
 }
+
+#[test]
+fn combined_preview_and_apply() {
+    use frontload::{
+        chapters::{Chapters, Mark},
+        edit::{Changes, Method},
+        tracks::Edit,
+    };
+    for (i, mkv) in [false, false, true].into_iter().enumerate() {
+        let p = temp(&format!("combined-{i}"));
+        match i {
+            0 => roomy(&p, Brand::Mp4),
+            1 => tight(&p),
+            _ => mkv_file(&p),
+        }
+        let before = std::fs::read(&p).unwrap();
+        let (system, key) = if mkv { (System::Matroska, "TITLE") } else { (System::Ilst, "©nam") };
+        let mut changes = Changes {
+            tags: vec![text(system, key, "new")],
+            chapters: Some(Chapters::from_marks(&[Mark { start_ns: 0, end_ns: None, title: "intro".into() }])),
+            ..Default::default()
+        };
+        changes.tracks.edits.push((0, Edit { language: Some("fra".into()), ..Default::default() }));
+        let plan = changes.plan(&p).unwrap();
+        assert_eq!(before, std::fs::read(&p).unwrap());
+        assert!(plan.bytes_changed > 0 && plan.temporary_bytes > 0);
+        if i == 0 {
+            assert_eq!(plan.method, Method::InPlace);
+            assert!(plan.remaining_reserve >= 4096);
+        }
+        if i == 1 {
+            assert_eq!(plan.method, Method::Copy);
+            assert!(!plan.warnings.is_empty());
+        }
+        let stale = changes.plan(&p).unwrap();
+        plan.apply().unwrap();
+        assert!(stale.apply().is_err());
+        assert_eq!(values(&p, system, key), [Value::Text("new".into())]);
+        assert_eq!(frontload::chapters::read(&p).unwrap().marks()[0].title, "intro");
+        let file = std::fs::File::open(&p).unwrap();
+        if mkv {
+            assert_eq!(mkv::open(file).unwrap().tracks[0].language, "fra");
+        } else {
+            assert_eq!(mp4::open(file).unwrap().tracks[0].language, "fra");
+        }
+    }
+}
