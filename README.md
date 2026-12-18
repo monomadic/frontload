@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.svg" alt="frontload: index first, room to spare" width="100%"></p>
+<p align="center"><img src="assets/banner-on-white.png" alt="frontload: index first, room to spare" width="100%"></p>
 
 # frontload
 
