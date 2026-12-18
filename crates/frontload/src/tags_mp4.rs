@@ -171,6 +171,13 @@ pub(crate) struct Top {
     pub(crate) size: u64,
 }
 
+/// Both ordinary metadata and edits carrying samples must leave usable front padding.
+pub(crate) fn fits_front(tops: &[Top], at: usize, region: u64, used: u64) -> bool {
+    !tops[..at].iter().any(|t| &t.kind == b"mdat")
+        && !tops.iter().any(|t| &t.kind == b"moof")
+        && region.saturating_sub(used) >= crate::check::MIN_SPARE_ROOM
+}
+
 pub(crate) fn top_level(f: &mut File) -> Result<Vec<Top>> {
     let len = f.metadata()?.len();
     let mut out = Vec::new();
@@ -660,7 +667,7 @@ pub(super) fn write(path: &Path, changes: &[Change]) -> Result<Written> {
     // The moov's old place and the padding right after it.
     let region: u64 = moov.size + tops[at + 1..].iter().take_while(|t| matches!(&t.kind, b"free" | b"skip")).map(|t| t.size).sum::<u64>();
     let n = new.len() as u64;
-    if n == region || region >= n + 8 {
+    if fits_front(&tops, at, region, n) {
         if n < region {
             put_header(&mut new, b"free", region - n - 8);
         }

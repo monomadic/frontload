@@ -1,6 +1,6 @@
 # Container policy
 
-Every app reads and writes MKV, MP4 and MOV through `frontload`, and every file it writes follows
+Every app reads and writes MKV, MP4 and MOV through `frontload`, and new files and normalized copies follow
 these rules. The point is fast seeking on slow network drives, where every seek to the end of a
 file costs a round trip, and editing metadata in place, without rewriting the media.
 
@@ -31,3 +31,12 @@ the end of the last sample, as it does when Duration is missing.
 ## Checking
 
 `frontload::check(path)` reads only the headers and lists every rule a file breaks.
+
+## Editing existing files
+
+Metadata edits preserve media bytes. A changed MP4 or MOV header must precede media and
+leave at least 4096 bytes of contiguous padding. Otherwise the editor makes a checked
+front-loaded copy with fresh room. Unchanged files are left alone. Matroska edits preserve
+the existing layout while they fit and can consume the available Void. Use the MKV copy
+operation to normalize the index or replenish padding. Low-level patch writes do not
+normalize containers. Use check to inspect layout independently of structural validity.

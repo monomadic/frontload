@@ -239,3 +239,17 @@ fn removed_samples_survive_ordinary_copy() {
         assert!(std::fs::read(file).unwrap().windows(marker.len()).any(|w| w == marker));
     }
 }
+
+#[test]
+fn edits_normalize_tail_headers_and_replenish_small_reserves() {
+    let p = temp("tail.mp4");
+    tight(&p);
+    // A same-size flag edit fits the tail header but must move it to the front.
+    let remove = frontload::tracks::Changes { edits: vec![(0, frontload::tracks::Edit { default: Some(false), ..Default::default() })], order: None };
+    assert_eq!(frontload::tracks::change(&p, &remove).unwrap(), Written::Copied);
+    assert!(frontload::check(&p).unwrap().ok());
+    let small = temp("small.mp4");
+    mp4::copy::copy(&p, &small, mp4::copy::Options { room: 4096 }).unwrap();
+    assert_eq!(tags::write(&small, &[text(System::Ilst, "©nam", "grow")]).unwrap(), Written::Copied);
+    assert!(frontload::check(&small).unwrap().ok());
+}

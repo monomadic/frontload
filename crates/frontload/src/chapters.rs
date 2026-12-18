@@ -564,7 +564,7 @@ pub(crate) fn place_in_room(path: &Path, plan: Planner<'_>) -> Result<std::resul
     put_header(&mut new, b"moov", probe.len() as u64);
     let n = new.len() as u64 + probe.len() as u64;
     let mdat = if edit.samples.is_empty() { 0 } else { edit.samples.len() as u64 + 8 };
-    if !(n + mdat == region || n + mdat + 8 <= region) {
+    if !crate::tags::mp4::fits_front(&tops, at, region, n + mdat) {
         return Ok(Err(n + mdat));
     }
     let mdat_at = moov.offset + region - mdat;
