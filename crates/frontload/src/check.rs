@@ -31,9 +31,25 @@ pub enum Finding {
     Fragmented,
     /// MP4: `mvhd` states a duration of 0.
     MovieDurationZero,
+    /// Fewer than [`MIN_SPARE_ROOM`] bytes of spare room at the front (MKV: Void before the first
+    /// Cluster; MP4: the `free` box after `moov`), so a tag edit is likely not to fit.
+    LittleRoom {
+        /// Bytes of spare room found.
+        bytes: u64,
+    },
+    /// The file ends before its last element or box does: it was cut short.
+    Truncated,
+    /// MKV: the Segment has an unknown size, as a live recording leaves it.
+    UnknownSize,
+    /// A safe write in place was interrupted and its journal is still beside the file. Run
+    /// [`crate::inplace::recover`] before reading the file.
+    PendingJournal,
     /// The structure could not be read far enough to tell.
     Unreadable(String),
 }
+
+/// Least spare room at the front that counts as room for tag edits.
+pub const MIN_SPARE_ROOM: u64 = 4096;
 
 /// What [`check`] found.
 #[derive(Clone, Debug)]
@@ -54,7 +70,11 @@ impl Report {
 /// Check the file at `path` against the policy.
 pub fn check(path: &Path) -> Result<Report, Error> {
     let mut file = File::open(path)?;
-    if sniff(&mut file)? { check_mkv(&file) } else { check_mp4(&file) }
+    let mut report = if sniff(&mut file)? { check_mkv(&file)? } else { check_mp4(&file)? };
+    if crate::inplace::journal_path(path).exists() {
+        report.findings.push(Finding::PendingJournal);
+    }
+    Ok(report)
 }
 
 fn read(src: &File, at: u64, len: u64) -> Result<Vec<u8>, Error> {
@@ -84,7 +104,13 @@ fn check_mkv(src: &File) -> Result<Report, Error> {
     let webm = Children::new(&doc).any(|e| e.id == craft_media::matroska::element_ids::DOC_TYPE && e.data == b"webm");
     let container = if webm { Container::WebM } else { Container::Mkv };
     let Some((SEGMENT, seg_data, seg_size)) = header(src, data + size)? else { return Ok(unreadable("Segment")) };
+    match seg_size {
+        None => findings.push(Finding::UnknownSize),
+        Some(s) if seg_data.saturating_add(s) > src.len() => findings.push(Finding::Truncated),
+        Some(_) => {}
+    }
     let seg_end = seg_size.map_or(src.len(), |s| seg_data.saturating_add(s).min(src.len()));
+    let mut room = 0u64;
     let (mut seen_seek, mut seen_info, mut seen_tracks, mut seen_cues, mut seen_void) = (false, false, false, false, false);
     let mut duration = None;
     let mut at = seg_data;
@@ -104,7 +130,12 @@ fn check_mkv(src: &File) -> Result<Report, Error> {
             TRACKS => seen_tracks = true,
             CUES => seen_cues = true,
             // A Void after Tracks is the room for tags; Tags written into it count too.
-            VOID | TAGS if seen_tracks => seen_void = true,
+            VOID | TAGS if seen_tracks => {
+                seen_void = true;
+                if id == VOID {
+                    room = room.saturating_add(d - at + s);
+                }
+            }
             _ => {}
         }
         at = d + s;
@@ -117,6 +148,8 @@ fn check_mkv(src: &File) -> Result<Report, Error> {
     }
     if !seen_void {
         findings.push(Finding::NoFrontVoid);
+    } else if room < MIN_SPARE_ROOM {
+        findings.push(Finding::LittleRoom { bytes: room });
     }
     match duration {
         None => findings.push(Finding::NoDuration),
@@ -145,6 +178,9 @@ fn check_mp4(src: &File) -> Result<Report, Error> {
             findings.push(Finding::Unreadable(format!("box at {at}")));
             break;
         }
+        if size > len - at {
+            findings.push(Finding::Truncated);
+        }
         if &kind == b"ftyp" {
             quicktime = read(src, at + 8, 4)? == b"qt  ";
         }
@@ -160,8 +196,13 @@ fn check_mp4(src: &File) -> Result<Report, Error> {
         _ => {}
     }
     if let Some(m) = moov {
-        if !boxes.get(m + 1).is_some_and(|b| &b.0 == b"free" || &b.0 == b"skip") {
-            findings.push(Finding::NoFreeAfterMoov);
+        match boxes.get(m + 1) {
+            Some((k, _, size)) if k == b"free" || k == b"skip" => {
+                if *size < MIN_SPARE_ROOM {
+                    findings.push(Finding::LittleRoom { bytes: *size });
+                }
+            }
+            _ => findings.push(Finding::NoFreeAfterMoov),
         }
         let (_, start, size) = boxes[m];
         let body = read(src, start + 8, size.saturating_sub(8))?;

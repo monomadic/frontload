@@ -16,14 +16,17 @@
 //!
 //! The demuxers and muxers come from `craft-media`, forked from
 //! [storytold/craft-libs](https://github.com/storytold/craft-libs) into `crates/media`.
-//! [`check`] verifies a file against the policy. See `POLICY.md` for the rules in full.
+//! [`check`] verifies a file against the policy, [`verify`] proves a copy lost nothing, and
+//! [`inplace`] edits a file so that a failure part-way never damages it. See `POLICY.md` for the rules in full.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod check;
+pub mod inplace;
 pub mod mkv;
 pub mod mp4;
 pub mod probe;
+pub mod verify;
 
 pub use check::{Finding, Report, check};
 pub use probe::{Container, Info, probe};

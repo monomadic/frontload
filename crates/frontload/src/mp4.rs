@@ -10,7 +10,7 @@ pub use craft_media::isobmff::{
 
 use craft_media::isobmff::Mp4Writer;
 
-/// Copy and remux MP4/MOV without losing unknown boxes, and validate finished output: [`moover`].
+/// Validate finished MP4/MOV output: [`moover`]. Its lossless copier is planned but not written.
 pub use moover as copy;
 
 /// Write `mdta` keys (Apple's `moov/meta` or ffmpeg's `moov/udta/meta`) with each key and its

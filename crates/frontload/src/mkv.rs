@@ -9,6 +9,8 @@ pub use craft_media::matroska::{
 
 use craft_media::matroska::MkvWriter;
 
+use crate::inplace;
+
 /// Edit tags, title and display rotation in place, and measure length and frame rate from the
 /// blocks, without touching the clusters: [`fastmkv`].
 pub use fastmkv as edit;
@@ -88,4 +90,18 @@ impl<W: Write + Seek> Writer<W> {
     pub fn finish(self) -> Result<W> {
         self.inner.finish()
     }
+}
+
+/// Make a [`fastmkv`] edit with the safe write in place ([`crate::inplace`]), when it fits the
+/// file as it is. An edit that would grow the file is refused with
+/// [`inplace::Error::NeedsCopy`]: [`edit::Mkv::reseat`] makes a copy with room for it.
+pub fn write_plan(plan: &edit::Plan) -> std::result::Result<inplace::Method, inplace::Error> {
+    if plan.new_len != plan.old_len {
+        return Err(inplace::Error::NeedsCopy);
+    }
+    if std::fs::metadata(&plan.path)?.len() != plan.old_len {
+        return Err(inplace::Error::Patches("the file is not the length the edit was planned for".into()));
+    }
+    let patches: Vec<inplace::Patch> = plan.patches.iter().map(|p| inplace::Patch::new(p.offset, p.bytes.clone())).collect();
+    inplace::write(&plan.path, &patches)
 }

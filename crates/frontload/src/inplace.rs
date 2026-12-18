@@ -1,0 +1,520 @@
+//! Safe write in place: change a few bytes of a file so that a failure part-way, even a power
+//! cut or a drive pulled out, never leaves it damaged.
+//!
+//! An edit here never changes the file's length. It overwrites bytes that are already there,
+//! such as a tag growing into the spare room beside it. Two methods, picked per file:
+//!
+//! - **Clone and swap**, where the file system can clone a file without copying its data (APFS,
+//!   Btrfs, XFS): clone the file, edit the clone, flush and verify it, then rename it over the
+//!   original. Any failure leaves the file fully old or fully new.
+//! - **Journal**, everywhere else (exFAT, SMB, NFS) and for a file with more than one hard
+//!   link, which a swap would split: save the old and new bytes to a journal beside the file and
+//!   flush it, write the new bytes, flush, read them back, then delete the journal. A failure can
+//!   leave the file half-written; [`recover`] puts it right from the journal, and runs before
+//!   every write.
+//!
+//! A flush is [`File::sync_all`], which on macOS asks the drive to empty its own cache too
+//! (`F_FULLFSYNC`), not only the kernel's.
+//!
+//! Two programs writing the same file at once are not protected against.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+use fastmkv::crc::crc32;
+
+const MAGIC: &[u8; 8] = b"FLJRNL01";
+
+/// Bytes to put at an offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    /// Where the bytes go.
+    pub offset: u64,
+    /// What must be there now, if the caller knows. The write is refused when it is not.
+    pub expect: Option<Vec<u8>>,
+    /// What goes there.
+    pub bytes: Vec<u8>,
+}
+
+impl Patch {
+    /// Put `bytes` at `offset`, whatever is there now.
+    pub fn new(offset: u64, bytes: Vec<u8>) -> Self {
+        Self { offset, expect: None, bytes }
+    }
+
+    /// Put `bytes` at `offset`, only if `old` is there now.
+    pub fn expecting(offset: u64, old: Vec<u8>, bytes: Vec<u8>) -> Self {
+        Self { offset, expect: Some(old), bytes }
+    }
+
+    fn end(&self) -> u64 {
+        self.offset.saturating_add(self.bytes.len() as u64)
+    }
+}
+
+/// How a write was made safe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// Cloned, edited and swapped in: atomic.
+    Clone,
+    /// Journaled and written in place: recoverable.
+    Journal,
+}
+
+/// What [`recover`] found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// No interrupted write.
+    Clean,
+    /// The journal was cut short, so the file was never touched. The journal was deleted.
+    Discarded,
+    /// Every byte of the edit had landed. The journal was deleted.
+    Completed,
+    /// The edit was part-way. The old bytes were put back and the journal deleted.
+    RolledBack,
+}
+
+/// Errors from a safe write.
+#[derive(Debug)]
+pub enum Error {
+    /// Reading or writing failed. Nothing is damaged: a later write, or [`recover`], finishes
+    /// any journal left behind.
+    Io(io::Error),
+    /// The patches overlap, or reach past the end of the file. Nothing was written.
+    Patches(String),
+    /// A patch's `expect` does not match the file. Nothing was written.
+    Changed {
+        /// The patch's offset.
+        offset: u64,
+    },
+    /// What was written does not read back. The file is fully old: the swap was not made, or the
+    /// journal put the old bytes back.
+    ReadBack,
+    /// The edit changes the file's length, so it cannot be made in place. Copy the file with
+    /// more room instead.
+    NeedsCopy,
+    /// A journal belongs to a file of another length, so it does not describe this file. It is
+    /// left in place for a person to look at.
+    ForeignJournal(PathBuf),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Io(e) => write!(f, "{e}"),
+            Error::Patches(why) => write!(f, "bad patches: {why}"),
+            Error::Changed { offset } => write!(f, "the file changed at {offset} since the edit was planned"),
+            Error::ReadBack => write!(f, "the bytes written did not read back"),
+            Error::NeedsCopy => write!(f, "the edit changes the file's length, so it needs a copy with more room"),
+            Error::ForeignJournal(p) => write!(f, "{} is for a file of another length", p.display()),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Where the journal of `path` lives: beside it, hidden, so any machine that opens the folder can
+/// finish the recovery.
+pub fn journal_path(path: &Path) -> PathBuf {
+    sibling(path, "frontload-journal")
+}
+
+fn clone_path(path: &Path) -> PathBuf {
+    sibling(path, "frontload-clone")
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(".");
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Write `patches` to the file at `path` safely, by whichever method the file allows.
+pub fn write(path: &Path, patches: &[Patch]) -> Result<Method> {
+    write_with(path, patches, None, None)
+}
+
+/// Write `patches` by the journal, even where the file could be cloned.
+pub fn write_journaled(path: &Path, patches: &[Patch]) -> Result<()> {
+    write_with(path, patches, Some(Method::Journal), None).map(|_| ())
+}
+
+/// A point to stop at, for tests that stand in for a crash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// Clone: after the clone was edited, before the swap.
+    BeforeSwap,
+    /// Journal: half of the journal written.
+    HalfJournal,
+    /// Journal: after the journal, before the file.
+    AfterJournal,
+    /// Journal: half of the first patch written.
+    HalfPatch,
+    /// Journal: every patch written, journal not yet deleted.
+    BeforeDelete,
+}
+
+pub(crate) fn write_with(path: &Path, patches: &[Patch], method: Option<Method>, stop: Option<Stop>) -> Result<Method> {
+    recover(path)?;
+    if patches.is_empty() {
+        return Ok(method.unwrap_or(Method::Clone));
+    }
+    let len = fs::metadata(path)?.len();
+    validate(patches, len)?;
+    let shared = fs::metadata(path)?.nlink() > 1;
+    if method != Some(Method::Journal) && !shared {
+        match by_clone(path, patches, stop) {
+            Err(Error::Io(e)) if method.is_none() && cannot_clone(&e) => {}
+            done => return done.map(|()| Method::Clone),
+        }
+    }
+    by_journal(path, patches, len, stop).map(|()| Method::Journal)
+}
+
+fn cannot_clone(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices) || e.raw_os_error() == Some(45) || e.raw_os_error() == Some(95)
+}
+
+fn validate(patches: &[Patch], len: u64) -> Result<()> {
+    let mut sorted: Vec<&Patch> = patches.iter().collect();
+    sorted.sort_by_key(|p| p.offset);
+    for p in &sorted {
+        if p.end() > len {
+            return Err(Error::Patches(format!("the patch at {} runs past the end of the file", p.offset)));
+        }
+        if p.expect.as_ref().is_some_and(|e| e.len() != p.bytes.len()) {
+            return Err(Error::Patches(format!("the patch at {} expects a different length than it writes", p.offset)));
+        }
+    }
+    if let Some(w) = sorted.windows(2).find(|w| w[0].end() > w[1].offset) {
+        return Err(Error::Patches(format!("the patches at {} and {} overlap", w[0].offset, w[1].offset)));
+    }
+    Ok(())
+}
+
+fn read_exact_at(f: &File, at: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    f.read_exact_at(&mut buf, at)?;
+    Ok(buf)
+}
+
+/// The bytes each patch replaces, checked against its `expect`.
+fn current(f: &File, patches: &[Patch]) -> Result<Vec<Vec<u8>>> {
+    patches
+        .iter()
+        .map(|p| {
+            let old = read_exact_at(f, p.offset, p.bytes.len())?;
+            match &p.expect {
+                Some(e) if *e != old => Err(Error::Changed { offset: p.offset }),
+                _ => Ok(old),
+            }
+        })
+        .collect()
+}
+
+fn reads_back(f: &File, patches: &[Patch]) -> Result<bool> {
+    for p in patches {
+        if read_exact_at(f, p.offset, p.bytes.len())? != p.bytes {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn sync_dir(path: &Path) -> io::Result<()> {
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    File::open(dir)?.sync_all()
+}
+
+fn by_clone(path: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
+    let tmp = clone_path(path);
+    remove_if_there(&tmp)?;
+    reflink_copy::reflink(path, &tmp)?;
+    let done = edit_clone(path, &tmp, patches, stop);
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+fn edit_clone(path: &Path, tmp: &Path, patches: &[Patch], stop: Option<Stop>) -> Result<()> {
+    let f = OpenOptions::new().read(true).write(true).open(tmp)?;
+    current(&f, patches)?;
+    for p in patches {
+        f.write_all_at(&p.bytes, p.offset)?;
+    }
+    f.sync_all()?;
+    if !reads_back(&f, patches)? {
+        return Err(Error::ReadBack);
+    }
+    if stop == Some(Stop::BeforeSwap) {
+        return Ok(());
+    }
+    fs::rename(tmp, path)?;
+    sync_dir(path)?;
+    Ok(())
+}
+
+fn remove_if_there(p: &Path) -> io::Result<()> {
+    match fs::remove_file(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+struct Entry {
+    offset: u64,
+    old: Vec<u8>,
+    new: Vec<u8>,
+}
+
+fn encode(len: u64, entries: &[Entry]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(MAGIC);
+    b.extend_from_slice(&len.to_le_bytes());
+    b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for e in entries {
+        b.extend_from_slice(&e.offset.to_le_bytes());
+        b.extend_from_slice(&(e.new.len() as u32).to_le_bytes());
+        b.extend_from_slice(&e.old);
+        b.extend_from_slice(&e.new);
+    }
+    let sum = crc32(&b);
+    b.extend_from_slice(&sum.to_le_bytes());
+    b
+}
+
+/// The file length and entries of a journal, or `None` when it was cut short or is not one.
+fn decode(b: &[u8]) -> Option<(u64, Vec<Entry>)> {
+    let (body, sum) = b.split_at_checked(b.len().checked_sub(4)?)?;
+    if crc32(body).to_le_bytes() != sum || body.get(..8)? != MAGIC {
+        return None;
+    }
+    let mut at = 8usize;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let s = body.get(at..at.checked_add(n)?)?;
+        at += n;
+        Some(s)
+    };
+    let len = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    let count = u32::from_le_bytes(take(4)?.try_into().ok()?);
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let offset = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let n = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+        let old = take(n)?.to_vec();
+        let new = take(n)?.to_vec();
+        entries.push(Entry { offset, old, new });
+    }
+    Some((len, entries))
+}
+
+fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>) -> Result<()> {
+    let f = OpenOptions::new().read(true).write(true).open(path)?;
+    let olds = current(&f, patches)?;
+    let entries: Vec<Entry> = patches.iter().zip(olds).map(|(p, old)| Entry { offset: p.offset, old, new: p.bytes.clone() }).collect();
+    let journal = journal_path(path);
+    let bytes = encode(len, &entries);
+    {
+        let mut j = OpenOptions::new().write(true).create_new(true).open(&journal)?;
+        if stop == Some(Stop::HalfJournal) {
+            j.write_all(&bytes[..bytes.len() / 2])?;
+            return Ok(());
+        }
+        j.write_all(&bytes)?;
+        j.sync_all()?;
+    }
+    sync_dir(path)?;
+    if stop == Some(Stop::AfterJournal) {
+        return Ok(());
+    }
+    for (i, p) in patches.iter().enumerate() {
+        if i == 0 && stop == Some(Stop::HalfPatch) {
+            f.write_all_at(&p.bytes[..p.bytes.len() / 2], p.offset)?;
+            return Ok(());
+        }
+        f.write_all_at(&p.bytes, p.offset)?;
+    }
+    f.sync_all()?;
+    if !reads_back(&f, patches)? {
+        drop(f);
+        recover(path)?;
+        return Err(Error::ReadBack);
+    }
+    if stop == Some(Stop::BeforeDelete) {
+        return Ok(());
+    }
+    fs::remove_file(&journal)?;
+    sync_dir(path)?;
+    Ok(())
+}
+
+/// Finish any safe write to `path` that was interrupted. Every write runs this first; a reader
+/// should too, before trusting the file's metadata.
+pub fn recover(path: &Path) -> Result<Recovery> {
+    remove_if_there(&clone_path(path))?;
+    let journal = journal_path(path);
+    let mut bytes = Vec::new();
+    match File::open(&journal) {
+        Ok(mut j) => j.read_to_end(&mut bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Recovery::Clean),
+        Err(e) => return Err(e.into()),
+    };
+    let Some((len, entries)) = decode(&bytes) else {
+        // The file is only written once the whole journal is on disk.
+        fs::remove_file(&journal)?;
+        sync_dir(path)?;
+        return Ok(Recovery::Discarded);
+    };
+    let f = OpenOptions::new().read(true).write(true).open(path)?;
+    if f.metadata()?.len() != len {
+        return Err(Error::ForeignJournal(journal));
+    }
+    let mut landed = true;
+    for e in &entries {
+        landed &= read_exact_at(&f, e.offset, e.new.len())? == e.new;
+    }
+    let outcome = if landed {
+        Recovery::Completed
+    } else {
+        for e in &entries {
+            f.write_all_at(&e.old, e.offset)?;
+        }
+        f.sync_all()?;
+        for e in &entries {
+            if read_exact_at(&f, e.offset, e.old.len())? != e.old {
+                return Err(Error::ReadBack);
+            }
+        }
+        Recovery::RolledBack
+    };
+    fs::remove_file(&journal)?;
+    sync_dir(path)?;
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("frontload-inplace-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn file(name: &str) -> (PathBuf, Vec<u8>) {
+        let p = dir().join(name);
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&p, &data).unwrap();
+        let _ = fs::remove_file(journal_path(&p));
+        (p, data)
+    }
+
+    fn patches() -> Vec<Patch> {
+        vec![Patch::new(100, vec![0xAA; 300]), Patch::new(9000, vec![0xBB; 5000])]
+    }
+
+    fn applied(mut data: Vec<u8>) -> Vec<u8> {
+        for p in patches() {
+            data[p.offset as usize..p.end() as usize].copy_from_slice(&p.bytes);
+        }
+        data
+    }
+
+    #[test]
+    fn a_clean_write_lands_by_either_method() {
+        for method in [None, Some(Method::Journal)] {
+            let (p, data) = file(&format!("clean-{method:?}"));
+            write_with(&p, &patches(), method, None).unwrap();
+            assert_eq!(fs::read(&p).unwrap(), applied(data));
+            assert!(!journal_path(&p).exists());
+            assert!(!clone_path(&p).exists());
+        }
+    }
+
+    #[test]
+    fn every_interruption_recovers_to_fully_old_or_fully_new() {
+        let cases = [
+            (Method::Clone, Stop::BeforeSwap, false),
+            (Method::Journal, Stop::HalfJournal, false),
+            (Method::Journal, Stop::AfterJournal, false),
+            (Method::Journal, Stop::HalfPatch, false),
+            (Method::Journal, Stop::BeforeDelete, true),
+        ];
+        for (method, stop, new) in cases {
+            let (p, data) = file(&format!("stop-{stop:?}"));
+            write_with(&p, &patches(), Some(method), Some(stop)).unwrap();
+            recover(&p).unwrap();
+            let want = if new { applied(data.clone()) } else { data.clone() };
+            assert!(fs::read(&p).unwrap() == want, "{stop:?} left the file neither old nor new");
+            assert!(!journal_path(&p).exists());
+            assert!(!clone_path(&p).exists());
+            // And the next write still lands.
+            write(&p, &patches()).unwrap();
+            assert_eq!(fs::read(&p).unwrap(), applied(data));
+        }
+    }
+
+    #[test]
+    fn a_write_refuses_bad_patches_and_changed_files() {
+        let (p, data) = file("refuse");
+        let past_end = [Patch::new(19_990, vec![0; 20])];
+        assert!(matches!(write(&p, &past_end), Err(Error::Patches(_))));
+        let overlap = [Patch::new(0, vec![0; 20]), Patch::new(10, vec![0; 20])];
+        assert!(matches!(write(&p, &overlap), Err(Error::Patches(_))));
+        let stale = [Patch::expecting(0, vec![9; 4], vec![1; 4])];
+        assert!(matches!(write(&p, &stale), Err(Error::Changed { offset: 0 })));
+        assert!(matches!(write_journaled(&p, &stale), Err(Error::Changed { offset: 0 })));
+        assert_eq!(fs::read(&p).unwrap(), data);
+        let fresh = [Patch::expecting(0, data[..4].to_vec(), vec![1; 4])];
+        write(&p, &fresh).unwrap();
+        assert_eq!(fs::read(&p).unwrap()[..4], [1; 4]);
+    }
+
+    #[test]
+    fn a_hard_linked_file_is_journaled_so_its_links_stay_together() {
+        let (p, data) = file("linked");
+        let link = dir().join("linked-2");
+        let _ = fs::remove_file(&link);
+        fs::hard_link(&p, &link).unwrap();
+        assert_eq!(write(&p, &patches()).unwrap(), Method::Journal);
+        assert_eq!(fs::read(&link).unwrap(), applied(data));
+    }
+
+    #[test]
+    fn a_journal_for_another_file_length_is_left_alone() {
+        let (p, _) = file("foreign");
+        fs::write(journal_path(&p), encode(5, &[])).unwrap();
+        assert!(matches!(recover(&p), Err(Error::ForeignJournal(_))));
+        assert!(journal_path(&p).exists());
+        fs::remove_file(journal_path(&p)).unwrap();
+    }
+
+    #[test]
+    fn the_clone_method_is_used_where_the_file_system_clones() {
+        let (p, _) = file("method");
+        let probe = dir().join("probe-clone");
+        let _ = fs::remove_file(&probe);
+        let clones = reflink_copy::reflink(&p, &probe).is_ok();
+        let _ = fs::remove_file(&probe);
+        let want = if clones { Method::Clone } else { Method::Journal };
+        assert_eq!(write(&p, &patches()).unwrap(), want);
+    }
+}

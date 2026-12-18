@@ -56,7 +56,8 @@ fn mkv_cues_that_outgrow_the_plan_go_last_and_check_says_so() {
     }
     w.finish().unwrap();
     let r = check(&p).unwrap();
-    assert_eq!(r.findings, vec![Finding::CuesNotAtFront]);
+    // No tag room was asked for, so check also reports how little there is.
+    assert_eq!(r.findings, vec![Finding::CuesNotAtFront, Finding::LittleRoom { bytes: 144 }]);
     assert_eq!(probe(&p).unwrap().duration_ns, Some(3_600_000_000_000));
 }
 
