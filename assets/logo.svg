@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="Frontload">
+  <g transform="translate(49 20) skewX(-14)">
+    <path fill="#ffda63" d="M0 38V26Q0 0 26 0H150L126 38Z"/>
+    <path fill="#ff853e" d="M0 49H119L95 87H0Z"/>
+    <path fill="#ff4764" d="M0 98H57L18 160H0Z"/>
+  </g>
+</svg>
