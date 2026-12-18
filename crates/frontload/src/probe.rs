@@ -1,5 +1,6 @@
 //! What a file is and how long it runs, with a Duration of 0 read as unknown.
 
+use craft_media::ByteSource;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -75,12 +76,105 @@ pub(crate) fn sniff(file: &mut File) -> Result<bool, Error> {
 
 /// Read the container and duration of the file at `path`.
 pub fn probe(path: &Path) -> Result<Info, Error> {
-    let mut file = File::open(path)?;
-    if sniff(&mut file)? {
+    probe_source(&File::open(path)?)
+}
+
+fn mkv_front(prefix: &[u8]) -> Option<Info> {
+    use craft_media::matroska::{
+        ebml::{Children, float, uint},
+        element_ids::{DOC_TYPE, DURATION, INFO, SEGMENT, TIMESTAMP_SCALE},
+    };
+    let mut top = Children::new(prefix);
+    let header = top.next()?;
+    let doc = Children::new(header.data).find(|e| e.id == DOC_TYPE)?;
+    let container = match doc.data {
+        b"webm" => Container::WebM,
+        b"matroska" => Container::Mkv,
+        _ => return None,
+    };
+    let segment = top.find(|e| e.id == SEGMENT)?;
+    let info = Children::new(segment.data).find(|e| e.id == INFO && !e.truncated)?;
+    let mut scale = 1_000_000;
+    let mut duration = 0.0;
+    for e in Children::new(info.data) {
+        match e.id {
+            TIMESTAMP_SCALE => scale = uint(e.data)?,
+            DURATION => duration = float(e.data),
+            _ => {}
+        }
+    }
+    let ns = duration * scale as f64;
+    (ns.is_finite() && ns >= 1.0).then(|| Info { container, duration_ns: Some(ns.round() as u64) })
+}
+
+// Skip large sample tables by size. A fragment index requires the full demuxer.
+fn mp4_front(src: &impl ByteSource, prefix: &[u8]) -> Option<Info> {
+    use crate::tags::mp4::header;
+    let (kind, hl, size) = header(prefix, src.len()).ok()?;
+    if &kind != b"ftyp" || size < hl as u64 + 4 {
+        return None;
+    }
+    let container = if prefix.get(hl..hl + 4)? == b"qt  " { Container::Mov } else { Container::Mp4 };
+    let (kind, hl, len) = header(prefix.get(size as usize..)?, src.len() - size).ok()?;
+    if &kind != b"moov" {
+        return None;
+    }
+    let end = size + len;
+    let mut at = size + hl as u64;
+    let mut duration_ns = None;
+    for _ in 0..128 {
+        if at == end {
+            return Some(Info { container, duration_ns: Some(duration_ns?) });
+        }
+        let mut buf = [0; 16];
+        let n = (end - at).min(16) as usize;
+        let h = if let Some(h) = prefix.get(at as usize..).filter(|b| (*b).len() >= n) {
+            h
+        } else {
+            src.read_at(at, &mut buf[..n]).ok()?;
+            &buf[..n]
+        };
+        let (k, hl, s) = header(h, end - at).ok()?;
+        if &k == b"mvex" {
+            return None;
+        }
+        if &k == b"mvhd" {
+            let body = prefix.get(at as usize + hl..(at + s) as usize)?;
+            let (offset, d) = match body.first()? {
+                0 => (12, u64::from(u32::from_be_bytes(body.get(16..20)?.try_into().ok()?))),
+                1 => (20, u64::from_be_bytes(body.get(24..32)?.try_into().ok()?)),
+                _ => return None,
+            };
+            let ts = u32::from_be_bytes(body.get(offset..offset + 4)?.try_into().ok()?);
+            if d == 0 || ts == 0 {
+                return None;
+            }
+            duration_ns = Some((u128::from(d) * 1_000_000_000 / u128::from(ts)).min(u128::from(u64::MAX)) as u64);
+        }
+        at += s;
+    }
+    None
+}
+
+/// Probe a random-access source. Unusual layouts and missing durations use the demuxer.
+pub fn probe_source(file: &impl ByteSource) -> Result<Info, Error> {
+    let mut buf = [0; 4096];
+    let prefix = &mut buf[..file.len().min(4096) as usize];
+    file.read_at(0, prefix)?;
+    if prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        if let Some(info) = mkv_front(prefix) {
+            return Ok(info);
+        }
         let mkv = craft_media::matroska::open(file).map_err(Error::Mkv)?;
         let container = if mkv.is_webm() { Container::WebM } else { Container::Mkv };
         Ok(Info { container, duration_ns: mkv.duration_ns().filter(|&d| d > 0) })
     } else {
+        if !matches!(prefix.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip")) {
+            return Err(Error::Unrecognised);
+        }
+        if let Some(info) = mp4_front(file, prefix) {
+            return Ok(info);
+        }
         let mp4 = craft_media::isobmff::open(file).map_err(Error::Mp4)?;
         let container = if mp4.is_quicktime { Container::Mov } else { Container::Mp4 };
         let duration_ns = (mp4.duration > 0 && mp4.timescale > 0)

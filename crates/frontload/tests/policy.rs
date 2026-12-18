@@ -144,3 +144,27 @@ fn check_flags_fragmented_mp4() {
     w.finish().unwrap();
     assert!(check(&p).unwrap().findings.contains(&Finding::Fragmented));
 }
+
+#[test]
+fn front_probe_needs_only_first_page() {
+    struct Front(Vec<u8>);
+    impl frontload::media::ByteSource for Front {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, at: u64, b: &mut [u8]) -> std::io::Result<()> {
+            assert!(at + b.len() as u64 <= 4096, "read at {at}");
+            self.0.read_at(at, b)
+        }
+    }
+    let p = temp("prefix");
+    for mkv in [true, false] {
+        if mkv {
+            write_mkv(&p, 250, 10_000_000_000);
+        } else {
+            write_mp4(&p, 250, 250, Brand::Mp4);
+        }
+        let src = Front(std::fs::read(&p).unwrap());
+        assert_eq!(frontload::probe::probe_source(&src).unwrap().duration_ns, Some(10_000_000_000));
+    }
+}
