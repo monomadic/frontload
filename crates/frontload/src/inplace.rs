@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use fastmkv::crc::crc32;
 
-const MAGIC: &[u8; 8] = b"FLJRNL01";
+const MAGIC: &[u8; 8] = b"FLJRNL02";
 
 /// Bytes to put at an offset.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ pub enum Error {
     /// The edit changes the file's length, so it cannot be made in place. Copy the file with
     /// more room instead.
     NeedsCopy,
-    /// A journal belongs to a file of another length, so it does not describe this file. It is
+    /// The identity or bytes of the target cannot be confirmed. It is
     /// left in place for a person to look at.
     ForeignJournal(PathBuf),
 }
@@ -109,7 +109,7 @@ impl std::fmt::Display for Error {
             Error::Changed { offset } => write!(f, "the file changed at {offset} since the edit was planned"),
             Error::ReadBack => write!(f, "the bytes written did not read back"),
             Error::NeedsCopy => write!(f, "the edit changes the file's length, so it needs a copy with more room"),
-            Error::ForeignJournal(p) => write!(f, "{} is for a file of another length", p.display()),
+            Error::ForeignJournal(p) => write!(f, "{} cannot be matched to this file", p.display()),
         }
     }
 }
@@ -284,10 +284,12 @@ struct Entry {
     new: Vec<u8>,
 }
 
-fn encode(len: u64, entries: &[Entry]) -> Vec<u8> {
+fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry]) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(MAGIC);
     b.extend_from_slice(&len.to_le_bytes());
+    b.extend_from_slice(&meta.dev().to_le_bytes());
+    b.extend_from_slice(&meta.ino().to_le_bytes());
     b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     for e in entries {
         b.extend_from_slice(&e.offset.to_le_bytes());
@@ -301,7 +303,7 @@ fn encode(len: u64, entries: &[Entry]) -> Vec<u8> {
 }
 
 /// The file length and entries of a journal, or `None` when it was cut short or is not one.
-fn decode(b: &[u8]) -> Option<(u64, Vec<Entry>)> {
+fn decode(b: &[u8]) -> Option<(u64, u64, u64, Vec<Entry>)> {
     let (body, sum) = b.split_at_checked(b.len().checked_sub(4)?)?;
     if crc32(body).to_le_bytes() != sum || body.get(..8)? != MAGIC {
         return None;
@@ -313,6 +315,8 @@ fn decode(b: &[u8]) -> Option<(u64, Vec<Entry>)> {
         Some(s)
     };
     let len = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    let dev = u64::from_le_bytes(take(8)?.try_into().ok()?);
+    let ino = u64::from_le_bytes(take(8)?.try_into().ok()?);
     let count = u32::from_le_bytes(take(4)?.try_into().ok()?);
     let mut entries = Vec::new();
     for _ in 0..count {
@@ -322,7 +326,7 @@ fn decode(b: &[u8]) -> Option<(u64, Vec<Entry>)> {
         let new = take(n)?.to_vec();
         entries.push(Entry { offset, old, new });
     }
-    Some((len, entries))
+    Some((len, dev, ino, entries))
 }
 
 fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>) -> Result<()> {
@@ -330,7 +334,7 @@ fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>) -> R
     let olds = current(&f, patches)?;
     let entries: Vec<Entry> = patches.iter().zip(olds).map(|(p, old)| Entry { offset: p.offset, old, new: p.bytes.clone() }).collect();
     let journal = journal_path(path);
-    let bytes = encode(len, &entries);
+    let bytes = encode(len, &f.metadata()?, &entries);
     {
         let mut j = OpenOptions::new().write(true).create_new(true).open(&journal)?;
         if stop == Some(Stop::HalfJournal) {
@@ -376,19 +380,28 @@ pub fn recover(path: &Path) -> Result<Recovery> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Recovery::Clean),
         Err(e) => return Err(e.into()),
     };
-    let Some((len, entries)) = decode(&bytes) else {
+    // Older journals carry no identity. Keep them for manual recovery.
+    if bytes.starts_with(b"FLJRNL01") {
+        return Err(Error::ForeignJournal(journal));
+    }
+    let Some((len, dev, ino, entries)) = decode(&bytes) else {
         // The file is only written once the whole journal is on disk.
         fs::remove_file(&journal)?;
         sync_dir(path)?;
         return Ok(Recovery::Discarded);
     };
     let f = OpenOptions::new().read(true).write(true).open(path)?;
-    if f.metadata()?.len() != len {
+    let meta = f.metadata()?;
+    if (meta.len(), meta.dev(), meta.ino()) != (len, dev, ino) {
         return Err(Error::ForeignJournal(journal));
     }
     let mut landed = true;
     for e in &entries {
-        landed &= read_exact_at(&f, e.offset, e.new.len())? == e.new;
+        let current = read_exact_at(&f, e.offset, e.new.len())?;
+        if current.iter().enumerate().any(|(i, b)| *b != e.old[i] && *b != e.new[i]) {
+            return Err(Error::ForeignJournal(journal));
+        }
+        landed &= current == e.new;
     }
     let outcome = if landed {
         Recovery::Completed
@@ -510,9 +523,28 @@ mod tests {
     }
 
     #[test]
+    fn recovery_refuses_replacement_and_unrelated_edits() {
+        for replace in [true, false] {
+            let (p, data) = file("stale");
+            write_with(&p, &patches(), Some(Method::Journal), Some(Stop::HalfPatch)).unwrap();
+            if replace {
+                let other = dir().join("other");
+                fs::write(&other, applied(data)).unwrap();
+                fs::rename(other, &p).unwrap();
+            } else {
+                File::options().write(true).open(&p).unwrap().write_all_at(&[255], 9000).unwrap();
+            }
+            let before = fs::read(&p).unwrap();
+            assert!(matches!(recover(&p), Err(Error::ForeignJournal(_))));
+            assert_eq!(fs::read(&p).unwrap(), before);
+            assert!(journal_path(&p).exists());
+        }
+    }
+
+    #[test]
     fn a_journal_for_another_file_length_is_left_alone() {
         let (p, _) = file("foreign");
-        fs::write(journal_path(&p), encode(5, &[])).unwrap();
+        fs::write(journal_path(&p), encode(5, &fs::metadata(&p).unwrap(), &[])).unwrap();
         assert!(matches!(recover(&p), Err(Error::ForeignJournal(_))));
         assert!(journal_path(&p).exists());
         fs::remove_file(journal_path(&p)).unwrap();
