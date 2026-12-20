@@ -164,10 +164,35 @@ fn is_matroska(path: &Path) -> Result<bool> {
 
 /// Everything wrong with the file at `path`. Nothing is written.
 pub fn diagnose(path: &Path) -> Result<Vec<Problem>> {
+    diagnose_with_progress(path, |_, _| Ok(()))
+}
+
+/// Work about to begin. Findings supplied alongside it cover only completed checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// Locate the movie box and determine layout.
+    MovieIndex,
+    /// Parse sample tables and compare their byte ranges.
+    TrackOverlap,
+    /// Inspect the segment header.
+    SegmentSize,
+    /// Current byte position and end of the segment being checked.
+    Clusters { position: u64, end: u64 },
+    /// Check timing metadata and possible repairs.
+    Duration,
+}
+
+type Observer<'a> = dyn FnMut(Check, &[Problem]) -> std::io::Result<()> + 'a;
+
+/// Like [`diagnose`], with synchronous checkpoints. Return an I/O error to stop.
+/// Only the returned report is complete and suitable for repair decisions.
+pub fn diagnose_with_progress(path: &Path, mut observe: impl FnMut(Check, &[Problem]) -> std::io::Result<()>) -> Result<Vec<Problem>> {
     if !is_matroska(path)? {
-        return Ok(read_mp4(path)?.problems);
+        observe(Check::MovieIndex, &[])?;
+        return Ok(read_mp4(path, &mut observe)?.problems);
     }
-    Ok(read_mkv(path)?.problems)
+    observe(Check::SegmentSize, &[])?;
+    Ok(read_mkv(path, &mut observe)?.problems)
 }
 
 /// Write a repaired copy of `path` to `out`, which must not exist. Safe fixes are always made,
@@ -177,7 +202,7 @@ pub fn repair(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
     if !is_matroska(path)? {
         return repair_mp4(path, out, opts);
     }
-    let read = read_mkv(path)?;
+    let read = read_mkv(path, &mut |_, _| Ok(()))?;
     let refused: Vec<Problem> =
         read.problems.iter().filter(|p| p.class == Class::ReportOnly || (p.class == Class::Salvage && !opts.salvage)).cloned().collect();
     if !refused.is_empty() {
@@ -262,7 +287,7 @@ fn resync(f: &mut File, from: u64, limit: u64) -> std::io::Result<Option<u64>> {
     Ok(None)
 }
 
-fn read_mkv(path: &Path) -> Result<Scan> {
+fn read_mkv(path: &Path, observe: &mut Observer<'_>) -> Result<Scan> {
     let mut f = File::open(path)?;
     let file_len = f.metadata()?.len();
     let unreadable = |why: &str| -> Result<Scan> {
@@ -305,6 +330,7 @@ fn read_mkv(path: &Path) -> Result<Scan> {
     let mut has_cues = false;
     let mut pos = start;
     while pos < limit {
+        observe(Check::Clusters { position: pos, end: limit }, &r.problems)?;
         let buf = read_upto(&mut f, pos, 12)?;
         // A level 1 element this knows, a Void, or one it does not know with a four-byte ID
         // and a size, which is carried.
@@ -363,6 +389,7 @@ fn read_mkv(path: &Path) -> Result<Scan> {
     if !has_cues {
         r.problems.push(Problem::new(Kind::NoCues));
     }
+    observe(Check::Duration, &r.problems)?;
     // The duration, measured from the blocks when the file has none.
     let info = r.elements.iter().find(|(id, ..)| *id == ebml::INFO).copied();
     let stated = match info {
@@ -586,7 +613,7 @@ fn box_header(b: &[u8]) -> Option<([u8; 4], usize, Option<u64>)> {
     }
 }
 
-fn read_mp4(path: &Path) -> Result<Mp4Scan> {
+fn read_mp4(path: &Path, observe: &mut Observer<'_>) -> Result<Mp4Scan> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
     let mut r = Mp4Scan { problems: Vec::new(), cut: None, moov: None, samples: 0 };
@@ -640,6 +667,7 @@ fn read_mp4(path: &Path) -> Result<Mp4Scan> {
     } else if first_mdat.is_some_and(|m| m < moov_at) {
         r.problems.push(Problem::new(Kind::IndexAtEnd));
     }
+    observe(Check::TrackOverlap, &r.problems)?;
     let m = frontload_containers::isobmff::open(&f).map_err(|e| Error::Unsupported(e.into()))?;
     r.samples = m.tracks.iter().map(|t| t.samples.len() as u64).sum();
     // Samples of different tracks that claim the same bytes.
@@ -650,6 +678,7 @@ fn read_mp4(path: &Path) -> Result<Mp4Scan> {
         r.problems.push(Problem::new(Kind::OverlappingSamples));
     }
     if !fragmented {
+        observe(Check::Duration, &r.problems)?;
         let raw = read_upto(&mut f, moov_at, moov_len)?;
         let hl = box_header(&raw).map_or(8, |h| h.1);
         let (hev1, durations) = crate::mp4::copy::moov_findings(&f, &raw[hl..]).map_err(|e| Error::Unsupported(e.into()))?;
@@ -673,7 +702,7 @@ fn sorted(mut r: Mp4Scan) -> Mp4Scan {
 }
 
 fn repair_mp4(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
-    let scan = read_mp4(path)?;
+    let scan = read_mp4(path, &mut |_, _| Ok(()))?;
     let refused: Vec<Problem> =
         scan.problems.iter().filter(|p| p.class == Class::ReportOnly || (p.class == Class::Salvage && !opts.salvage)).cloned().collect();
     if !refused.is_empty() {

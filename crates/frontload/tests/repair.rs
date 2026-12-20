@@ -243,3 +243,22 @@ fn an_mp4_cut_short_after_its_moov_keeps_the_samples_that_are_there() {
     assert!(found.iter().any(|p| p.kind == Kind::NoIndex && p.class == Class::ReportOnly), "{found:?}");
     assert!(matches!(repair::repair(&cut, &temp("none.mp4"), Options { salvage: true }), Err(repair::Error::NotRepaired(_))));
 }
+
+#[test]
+fn diagnostic_checkpoints_precede_slow_checks_and_can_stop_the_scan() {
+    use repair::Check::*;
+    let Some(path) = mp4("progress.mp4", &["-c:v", "mpeg4"]) else { return };
+    let mut steps = Vec::new();
+    let result = repair::diagnose_with_progress(&path, |step, findings| {
+        steps.push(step);
+        if step == TrackOverlap {
+            assert_eq!(kinds(findings), [Kind::IndexAtEnd]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(steps, [MovieIndex, TrackOverlap, Duration]);
+    assert_eq!(result, repair::diagnose(&path).unwrap());
+    let stopped = repair::diagnose_with_progress(&path, |_, _| Err(std::io::ErrorKind::Interrupted.into()));
+    assert!(matches!(stopped, Err(repair::Error::Io(_))));
+}
