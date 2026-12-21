@@ -29,6 +29,7 @@ frontload::convert::convert(src, dst, &Default::default())?; // MKV <-> MP4/MOV,
 
 | Module | What it does |
 |---|---|
+| `inspect::indexed` | Explicit packet tables and chapters for MP4/MOV and MKV/WebM. Limits cover logical read calls and bytes. Index memory and blocking OS reads require separate caller safeguards. |
 | `probe`, `check` | Container and duration from the first bytes; every policy rule a file breaks. |
 | `verify` | Proves a copy kept every packet, tag and chapter. |
 | `inplace` | Safe small writes: clone and rename on APFS, a journal elsewhere. |

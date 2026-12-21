@@ -197,3 +197,44 @@ fn matroska_keeps_editions_nesting_and_uids() {
     assert!(matches!(chapters::set_marks(&p, &[]).unwrap(), Written::InPlace(_)));
     assert!(chapters::read(&p).unwrap().editions.is_empty());
 }
+
+#[test]
+fn indexed_inspection_bounds_the_whole_read_including_chapter_samples() {
+    use frontload::inspect::{Index, Limits, indexed_source};
+    use frontload::probe::{Error as ProbeError, Measured};
+    use std::io::ErrorKind;
+    for ext in ["mp4", "mov", "mkv"] {
+        let path = temp(&format!("indexed.{ext}"));
+        match ext {
+            "mp4" => roomy(&path, Brand::Mp4),
+            "mov" => roomy(&path, Brand::Mov),
+            _ => mkv_file(&path),
+        }
+        chapters::set_marks(&path, &[mark(0.0, "Start"), mark(2.0, "Middle")]).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let src = Measured::new(&bytes);
+        let result = indexed_source(&src, Limits { bytes: 8 << 20, calls: 8192 }, || false).unwrap();
+        assert_eq!(result.usage, src.stats());
+        assert_eq!(result.info, frontload::probe(&path).unwrap());
+        assert_eq!(result.chapters, chapters::read(&path).unwrap());
+        match result.index {
+            Index::Mp4(m) => {
+                assert_eq!(m.tracks[0].samples.len(), 100);
+                assert_eq!(m.tracks[0].presentation_pts(25), Some(25));
+            }
+            Index::Matroska(m) => assert!(m.indexed),
+        }
+        let exact = Limits { bytes: result.usage.bytes, calls: result.usage.calls };
+        indexed_source(&bytes, exact, || false).unwrap();
+        for short in [Limits { bytes: exact.bytes - 1, ..exact }, Limits { calls: exact.calls - 1, ..exact }] {
+            let measured = Measured::new(&bytes);
+            assert!(matches!(indexed_source(&measured, short, || false), Err(ProbeError::Io(e)) if e.kind() == ErrorKind::QuotaExceeded));
+            assert!(measured.stats().calls <= short.calls && measured.stats().bytes <= short.bytes);
+        }
+        let measured = Measured::new(&bytes);
+        assert!(
+            matches!(indexed_source(&measured, exact, || measured.stats().calls == 2), Err(ProbeError::Io(e)) if e.kind() == ErrorKind::Interrupted)
+        );
+        assert_eq!(measured.stats().calls, 2);
+    }
+}

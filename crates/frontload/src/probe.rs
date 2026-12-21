@@ -19,13 +19,26 @@ pub enum Container {
 }
 
 /// What [`probe`] found.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     /// The container.
     pub container: Container,
     /// How long the file runs, in nanoseconds, or `None` when unknown. A Duration of 0 is
     /// unknown, never a length.
     pub duration_ns: Option<u64>,
+}
+
+impl Info {
+    pub(crate) fn from_mkv(mkv: &crate::mkv::MkvFile) -> Self {
+        let container = if mkv.is_webm() { Container::WebM } else { Container::Mkv };
+        Self { container, duration_ns: mkv.duration_ns().filter(|&d| d > 0) }
+    }
+    pub(crate) fn from_mp4(mp4: &crate::mp4::Mp4File) -> Self {
+        let container = if mp4.is_quicktime { Container::Mov } else { Container::Mp4 };
+        let duration_ns = (mp4.duration > 0 && mp4.timescale > 0)
+            .then(|| (u128::from(mp4.duration) * 1_000_000_000 / u128::from(mp4.timescale)).min(u128::from(u64::MAX)) as u64);
+        Self { container, duration_ns }
+    }
 }
 
 /// Errors from [`probe`] and [`crate::check`].
@@ -217,8 +230,7 @@ pub fn probe_source(file: &impl ByteSource) -> Result<Info, Error> {
             return Ok(info);
         }
         let mkv = frontload_containers::matroska::open(file).map_err(Error::Mkv)?;
-        let container = if mkv.is_webm() { Container::WebM } else { Container::Mkv };
-        Ok(Info { container, duration_ns: mkv.duration_ns().filter(|&d| d > 0) })
+        Ok(Info::from_mkv(&mkv))
     } else {
         if !matches!(prefix.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip")) {
             return Err(Error::Unrecognised);
@@ -227,9 +239,6 @@ pub fn probe_source(file: &impl ByteSource) -> Result<Info, Error> {
             return Ok(info);
         }
         let mp4 = frontload_containers::isobmff::open(file).map_err(Error::Mp4)?;
-        let container = if mp4.is_quicktime { Container::Mov } else { Container::Mp4 };
-        let duration_ns = (mp4.duration > 0 && mp4.timescale > 0)
-            .then(|| (u128::from(mp4.duration) * 1_000_000_000 / u128::from(mp4.timescale)).min(u128::from(u64::MAX)) as u64);
-        Ok(Info { container, duration_ns })
+        Ok(Info::from_mp4(&mp4))
     }
 }

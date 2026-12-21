@@ -38,6 +38,7 @@ pub mod check;
 pub mod convert;
 pub mod edit;
 pub mod inplace;
+pub mod inspect;
 pub mod mkv;
 pub mod mp4;
 pub mod probe;

@@ -112,7 +112,11 @@ pub fn read(path: &Path) -> Result<Chapters> {
     }
     let file = File::open(path)?;
     let m = frontload_containers::isobmff::open(&file).map_err(|e| Error::Malformed(e.into()))?;
-    let marks = m.read_chapters(&file).map_err(|e| Error::Malformed(e.into()))?;
+    from_mp4(&m, &file).map_err(|e| Error::Malformed(e.into()))
+}
+
+pub(crate) fn from_mp4(m: &crate::mp4::Mp4File, file: &impl frontload_containers::ByteSource) -> crate::mp4::Result<Chapters> {
+    let marks = m.read_chapters(file)?;
     let mut found_in = Vec::new();
     let has_track = m.tracks.iter().any(|t| t.references.iter().any(|(k, _)| k == b"chap"));
     if has_track && !marks.is_empty() {
@@ -122,7 +126,7 @@ pub fn read(path: &Path) -> Result<Chapters> {
         found_in.push(Source::Chpl);
     }
     let ts = u128::from(m.timescale.max(1));
-    let ns = |t: u64| (u128::from(t) * 1_000_000_000 / ts) as u64;
+    let ns = |t: u64| (u128::from(t) * 1_000_000_000 / ts).min(u128::from(u64::MAX)) as u64;
     let end = (m.duration > 0).then(|| ns(m.duration));
     let flat: Vec<Mark> = marks
         .iter()
