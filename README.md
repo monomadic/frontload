@@ -166,3 +166,13 @@ MIT OR Apache-2.0, as upstream.
 - [Independent media fixtures and repeated edits](benchmarks/corpus.md)
 - [Streaming verification time and peak memory](benchmarks/verification.md)
 - [SMB folder scans, first seeks, edits and copies](benchmarks/storage.md)
+
+### Progressive movie metadata
+
+`inspect::movie_video_source` reads the first video description, rotation,
+presentation duration, timing runs and sample byte totals under a logical
+read budget. It skips media payloads and never builds a packet index.
+Variable-size samples still require a linear scan of the size table.
+The returned entry keeps codec configuration separate from container
+colour declarations. Fragmented movies and multiple descriptions need
+a caller-selected fallback. Use `inspect::movie_video` for a file path.

@@ -36,3 +36,9 @@ pub use error::{Error, Result};
 pub use mux::{Brand, FragmentedWriter, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
 pub use parameter_sets::{AvcSps, HevcSps};
 pub use rtmd::{SONY_RTMD_TIMECODE_PREFIX_LEN, SonyRtmdTimecode, parse_sony_rtmd_timecode};
+
+/// Decode one visual sample description without constructing a packet index.
+/// The payload excludes the sample entry's length and format code.
+pub fn video_description(format: FourCc, payload: &[u8], quicktime: bool) -> Result<SampleEntry> {
+    codec::parse_sample_entry(format, payload, FourCc(*b"vide"), quicktime)
+}

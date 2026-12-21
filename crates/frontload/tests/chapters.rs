@@ -238,3 +238,59 @@ fn indexed_inspection_bounds_the_whole_read_including_chapter_samples() {
         assert_eq!(measured.stats().calls, 2);
     }
 }
+
+#[test]
+fn sparse_movie_preserves_colour_and_skips_media() {
+    use frontload::inspect::{Limits, movie_video_source};
+    use frontload::media::{
+        ByteSource,
+        isobmff::{ColorInfo, FourCc},
+    };
+    use frontload::probe::Measured;
+    struct Guard(Vec<u8>, u64);
+    impl ByteSource for Guard {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            assert!(offset + buf.len() as u64 <= self.1 || offset >= self.1 + 6400);
+            self.0.read_at(offset, buf)
+        }
+    }
+    for (name, brand, color) in [
+        ("sparse.mp4", Brand::Mp4, Some(ColorInfo::Nclx { primaries: 9, transfer: 16, matrix: 9, full_range: true })),
+        ("sparse.mov", Brand::Mov, Some(ColorInfo::Nclc { primaries: 1, transfer: 2, matrix: 1 })),
+        ("icc.mov", Brand::Mov, Some(ColorInfo::Icc { kind: FourCc(*b"prof"), profile: vec![3; 6000] })),
+        ("tail.mp4", Brand::Mp4, None),
+    ] {
+        let path = temp(name);
+        if color.is_none() {
+            tight(&path)
+        } else {
+            let mut w = mp4::Writer::new(rw(&path), WriterOptions::new(brand), mp4::Plan::new(100, 1)).unwrap();
+            let mut e = entry();
+            e.video.as_mut().unwrap().color = color.clone();
+            let v = w.add_track(TrackConfig::new(e, 25)).unwrap();
+            for i in 0..100 {
+                w.write_sample(v, sample(i)).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let bytes = std::fs::read(path).unwrap();
+        let indexed = Measured::new(&bytes);
+        let file = mp4::open(&indexed).unwrap();
+        let t = &file.tracks[0];
+        let src = Guard(bytes.clone(), t.samples[0].offset);
+        let m = movie_video_source(&src, Limits { bytes: 1 << 20, calls: 100 }, || false).unwrap();
+        eprintln!("{name} sparse {:?} indexed {:?}", m.usage, indexed.stats());
+        assert_eq!(m.entry.video.as_ref().unwrap().color, color);
+        assert_eq!(m.rotation, t.display_rotation());
+        assert_eq!((m.samples, m.sample_bytes, m.frame_rate(), m.seconds()), (100, 6400, 25., 4.));
+        let exact = Limits { bytes: m.usage.bytes, calls: m.usage.calls };
+        movie_video_source(&src, exact, || false).unwrap();
+        assert!(movie_video_source(&src, exact, || true).is_err());
+        for short in [Limits { bytes: exact.bytes - 1, ..exact }, Limits { calls: exact.calls - 1, ..exact }] {
+            assert!(movie_video_source(&src, short, || false).is_err());
+        }
+    }
+}

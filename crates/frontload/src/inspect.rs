@@ -1,6 +1,9 @@
 //! Explicit indexed inspection. Unlike a folder probe this can walk every
 //! cluster. Budgets cover logical reads, including QuickTime chapter samples.
 //! They do not cap index memory or interrupt a blocked filesystem call.
+mod movie;
+pub use movie::{MovieVideo, movie_video, movie_video_source};
+
 use crate::chapters::{self, Chapters, Source};
 use crate::probe::{Error, Info, ReadStats};
 use crate::{mkv, mp4};
@@ -76,8 +79,18 @@ pub fn indexed(path: &Path, limits: Limits, cancelled: impl Fn() -> bool) -> Res
 /// Inspect a random-access source. Charge every attempted read even when a
 /// tolerant parser would otherwise skip a failed optional metadata field.
 pub fn indexed_source(src: &impl ByteSource, limits: Limits, cancelled: impl Fn() -> bool) -> Result<Indexed, Error> {
+    let ((info, index, chapters), usage) = bounded(src, limits, cancelled, |file| parse(file))?;
+    Ok(Indexed { info, index, chapters, usage })
+}
+
+fn bounded<S: ByteSource, F: Fn() -> bool, T>(
+    src: &S,
+    limits: Limits,
+    cancelled: F,
+    read: impl FnOnce(&Budget<'_, S, F>) -> Result<T, Error>,
+) -> Result<(T, ReadStats), Error> {
     let file = Budget { source: src, len: src.len(), limits, cancelled, usage: Cell::default(), stopped: Cell::default() };
-    let result = parse(&file);
+    let result = read(&file);
     if let Some(kind) = file.stopped.get() {
         return Err(io::Error::from(kind).into());
     }
@@ -85,8 +98,7 @@ pub fn indexed_source(src: &impl ByteSource, limits: Limits, cancelled: impl Fn(
     if (file.cancelled)() {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
-    let (info, index, chapters) = result?;
-    Ok(Indexed { info, index, chapters, usage: file.usage.get() })
+    Ok((result?, file.usage.get()))
 }
 
 fn parse(file: &impl ByteSource) -> Result<(Info, Index, Chapters), Error> {
