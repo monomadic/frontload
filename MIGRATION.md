@@ -78,9 +78,18 @@ through `movie_metadata_source`. Switchblade b4ea025 matched tag fields
 and pixel formats on all 16 files. Seven duration fallbacks remained.
 Warm median sweep time including fallback went from 337 to 151 ms on SSD
 and 643 to 321 ms on Tower. The separate Tower video-only measurements
-attributed over 99% of first-sweep time to open and fstat. Compare handle
-reuse in each app before changing range sizes. Keep physical I/O,
-cold-cache behaviour and end-to-end ingest as separate rollout checks.
+attributed over 99% of first-sweep time to open and fstat. Abner e212d48 reuses the checked
+reader through fallback and launch posters. Switchblade 41ac577 trials
+job-local reader reuse through thumbnail extraction with
+`SB_FRONTLOAD_MOVIE=1`.
+
+The release headless app admitted 70 SSD fixtures and 98 Tower files across
+two complete directory trees. All metadata and generated JPEGs matched
+across policies. Tower produced 96 posters, one audio-only refusal and one
+durationless 4K AV1 WebM timeout in each policy. The missing poster keeps
+the completeness check open. See the Switchblade comparison above for
+latencies and RSS. Repeat cold physical I/O and memory measurements before
+changing defaults.
 
 ### F3 — Abner metadata transactions
 
