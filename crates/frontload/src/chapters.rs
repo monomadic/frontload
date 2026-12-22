@@ -217,7 +217,12 @@ pub fn matroska_body(editions: &[Edition]) -> Vec<u8> {
     }
     let mut out = Vec::new();
     for e in editions {
-        let mut b = uint(id::EDITION_UID, e.uid.filter(|&u| u != 0).unwrap_or_else(new_uid));
+        // EditionUID is optional. Preserve its absence when rewriting
+        // existing editions. ChapterUID on each atom remains mandatory.
+        let mut b = Vec::new();
+        if let Some(uid) = e.uid {
+            b.extend(uint(id::EDITION_UID, if uid == 0 { new_uid() } else { uid }));
+        }
         if e.hidden {
             b.extend(uint(id::EDITION_HIDDEN, 1));
         }

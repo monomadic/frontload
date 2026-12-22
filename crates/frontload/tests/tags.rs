@@ -367,4 +367,8 @@ fn matroska_title_rotation_tags_and_chapters_commit_together() {
     plan.apply().unwrap();
     assert_eq!(roll(), Some(180.0));
     assert_eq!(mkv::edit::open(&path).unwrap().title().as_deref(), Some("Changed"));
+    chapters.editions[0].uid = None;
+    changes.chapters = Some(chapters.clone());
+    changes.plan(&path).unwrap().apply().unwrap();
+    assert_eq!(frontload::chapters::read(&path).unwrap().editions, chapters.editions);
 }
