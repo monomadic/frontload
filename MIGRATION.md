@@ -91,8 +91,25 @@ poster. Four fresh Tower homes now agree on all 98 records, 97 video
 posters and the single audio-only refusal. Sweeps drained in 3.81–6.45 s
 with uncontrolled filesystem caches. Full playback indexing is unchanged.
 See the Switchblade comparison above for latencies and memory methodology.
-Repeat cold physical I/O and memory measurements before
-changing defaults.
+
+#### Cold SSD and matched memory checks
+
+Abner 3d1e2ce and Switchblade b2aca40 document reference/trial/trial/reference
+runs with fresh SSD copies verified nonresident before each pass. The
+linked reports above include measurements and reproduction details.
+Abner matched all 16 movies and reduced OS disk accounting from 828 to
+652 KiB, with slower probe times. Switchblade matched 70 SSD posters and
+97 Tower posters plus one audio-only refusal in every run. Peak RSS
+ranged from 1076 to 1152 MiB locally and 1921 to 2218 MiB on Tower.
+Trial first tiles were slower locally. Tower sweeps varied from 4.2 to
+93.9 seconds. Client counters exclude server storage activity and the
+app's disk counter excludes child processes.
+
+New cases cover P3, sRGB, ICC, partial container colour over VUI,
+PQ, HLG, RGB, alpha, unsupported sample entries and competing audio.
+FilmCraft 2612079 could identify H.264 4:4:4 but could not decode the
+HLG fixture on the test host. Keep both movie probes opt-in pending
+latency investigation and server-side measurements.
 
 ### F3 — Abner metadata transactions
 
