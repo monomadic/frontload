@@ -439,9 +439,16 @@ pub fn recover(path: &Path) -> Result<Recovery> {
 }
 
 pub(crate) fn begin(path: &Path) -> Result<File> {
-    let guard = lock_current(path)?;
-    recover_locked(path)?;
-    Ok(guard)
+    loop {
+        let guard = lock_current(path)?;
+        if recover_locked(path)? != Recovery::RolledBack {
+            return Ok(guard);
+        }
+        // SMB may publish the restored mtime only when the last writable
+        // handle closes. Reacquire the live name and recheck the journal
+        // before a transaction records its identity for stale-plan checks.
+        drop(guard);
+    }
 }
 
 // A waiter may hold a descriptor for the old inode after clone-and-swap.
@@ -569,6 +576,45 @@ mod tests {
         write_with(&path, &patches(), Some(Method::Journal), Some(Stop::HalfPatch)).unwrap();
         assert_eq!(recover(&path).unwrap(), Recovery::RolledBack);
         assert_eq!(fs::read(&path).unwrap(), data);
+    }
+
+    #[test]
+    fn interrupted_matroska_document_recovers_before_the_next_plan() {
+        use crate::{edit, mkv, tags};
+        let root = std::env::var_os("FRONTLOAD_SHARE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let path = dir.path().join("document.mkv");
+        let mut video = mkv::TrackSpec::new(mkv::TrackKind::Video, "V_UNCOMPRESSED");
+        video.default_duration_ns = Some(40_000_000);
+        video.video_size = Some((16, 16));
+        let file = File::create(&path).unwrap();
+        let mut writer = mkv::Writer::new(file, vec![video], mkv::MuxOptions::default(), mkv::Plan::new(40_000_000)).unwrap();
+        writer.write_frame(0, 0, true, &[7; 64], None).unwrap();
+        writer.finish().unwrap();
+        let old = "a".repeat(128 * 1024);
+        let tag = tags::Change::Set {
+            system: tags::System::Matroska,
+            scope: tags::Scope::File,
+            key: "DOCUMENT".into(),
+            value: tags::Value::Text(old.clone()),
+        };
+        tags::write(&path, &[tag]).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut staged = fastmkv::open(&path).unwrap();
+        staged.set("DOCUMENT", &"b".repeat(old.len())).unwrap();
+        let plan = staged.plan().unwrap();
+        assert_eq!(plan.old_len, plan.new_len);
+        let patches: Vec<_> = plan.patches.into_iter().map(|p| Patch::new(p.offset, p.bytes)).collect();
+        by_journal(&path, &patches, plan.old_len, Some(Stop::HalfPatch), true).unwrap();
+        assert!(journal_path(&path).exists());
+        assert!(fs::read(&path).unwrap() != before);
+        let changes = edit::Matroska { title: Some(Some("Recovered".into())), ..Default::default() };
+        let next = edit::Changes::default().plan_matroska(&path, changes).unwrap();
+        assert!(!journal_path(&path).exists());
+        assert!(fs::read(&path).unwrap() == before);
+        next.apply().unwrap();
+        assert_eq!(fastmkv::open(&path).unwrap().title().as_deref(), Some("Recovered"));
+        assert!(fastmkv::read(&path).unwrap().get("DOCUMENT") == Some(old.as_str()));
     }
 
     #[test]
