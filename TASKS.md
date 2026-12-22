@@ -39,7 +39,8 @@
 - [x] F2. Expose track edits and separate presentation from media duration. Compare 16 real files on SSD and Tower SMB in both clients.
 - [x] F2. Share the bounded video source with movie text inspection and measure SMB open, stat and read phases in Switchblade.
 - [x] F2. Reuse job-local readers in both clients and compare Switchblade full directory ingest and cache artifacts on SSD and Tower.
-- [ ] F2. Resolve the shared durationless AV1 WebM timeout, expand colour and fallback coverage and repeat cold physical read and memory measurements before changing defaults.
+- [x] F2. Resolve the Switchblade durationless AV1 WebM poster timeout and verify Tower coverage across both policies (717340c).
+- [ ] F2. Expand colour and fallback coverage and repeat cold physical read and memory measurements before changing defaults.
 - [ ] F3. Test combined metadata edits against Abner pipeline documents, targeted tags, rotation, chapters, reserve exhaustion and interrupted replacement. Close any gaps.
 - [ ] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
 - [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.

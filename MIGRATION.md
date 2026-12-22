@@ -85,10 +85,13 @@ job-local reader reuse through thumbnail extraction with
 
 The release headless app admitted 70 SSD fixtures and 98 Tower files across
 two complete directory trees. All metadata and generated JPEGs matched
-across policies. Tower produced 96 posters, one audio-only refusal and one
-durationless 4K AV1 WebM timeout in each policy. The missing poster keeps
-the completeness check open. See the Switchblade comparison above for
-latencies and RSS. Repeat cold physical I/O and memory measurements before
+across policies. Switchblade 717340c resolved the shared 120 s timeout for
+the durationless AV1 WebM by indexing a complete first cluster for the
+poster. Four fresh Tower homes now agree on all 98 records, 97 video
+posters and the single audio-only refusal. Sweeps drained in 3.81–6.45 s
+with uncontrolled filesystem caches. Full playback indexing is unchanged.
+See the Switchblade comparison above for latencies and memory methodology.
+Repeat cold physical I/O and memory measurements before
 changing defaults.
 
 ### F3 — Abner metadata transactions
