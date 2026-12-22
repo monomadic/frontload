@@ -45,5 +45,7 @@
 - [x] F2. Evaluate coalescing on large DJI movie headers, repeat first-frame and seek tails and decide defaults per client.
 - [x] F3. Test combined metadata edits against Abner pipeline documents, targeted tags, rotation, chapters, reserve exhaustion and interrupted replacement. Close any gaps.
 - [ ] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
+  - [x] First Abner integration for a single Matroska ordered trim. Verify audio and video packet identity, expansion, reset and mpv output.
+  - [ ] Surface write costs before Save, verify failure handling, expand chapter support and complete the remaining five container and operation combinations.
 - [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
 - [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.

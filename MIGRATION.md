@@ -188,6 +188,23 @@ Abner retains Save to a new sibling, confirmation for Save In Place, undo and
 on-disk state. Test repeated saves, cancellation, disk-full failure and recovery.
 A metadata trim leaves removed content recoverable.
 
+**First integration in Abner.** A single trim of a finalized, zero-origin
+Matroska segment uses Frontload 77ee78a on an unpublished copy. A dedicated
+ChapterStringUID identifies the editable interval. Existing foreign chapters
+and chapter-targeted tags block the operation. Abner restores full source
+bounds in Timeline, gives a valid project priority, and removes the ordered
+edition when the user restores the whole clip. Both publication modes keep
+the original video and audio packets. mpv played frames 10–29 of a 40-frame,
+10 fps H.264/PCM fixture for the interval [1 s, 3 s). Players ignoring ordered
+chapters can display all frames. Never use this for redaction.
+
+The staged file requires space for the source and possibly a second copy
+for reseating. Plan costs currently go to the log. User-facing preview,
+disk-full and interruption checks, additional player coverage, other chapter
+layouts, Matroska crop and rotation and all MP4/MOV operations remain open.
+Switchblade also pins 77ee78a and requests recovery before rating writes.
+Tower passed the rating and interrupted Matroska recovery tests.
+
 ### F5 — Streaming exports
 
 Inventory gaps in the existing writers against Abner's packet requirements.
