@@ -109,7 +109,25 @@ New cases cover P3, sRGB, ICC, partial container colour over VUI,
 PQ, HLG, RGB, alpha, unsupported sample entries and competing audio.
 FilmCraft 2612079 could identify H.264 4:4:4 but could not decode the
 HLG fixture on the test host. Keep both movie probes opt-in pending
-latency investigation and server-side measurements.
+the F2 decision below.
+
+#### F2 latency and physical reads
+
+Abner c975b46 traced the cold SSD latency gap to read time, with eight
+sparse requests versus six indexed on each of four DJI files. Test
+coalescing for large movie headers while retaining the inspection budget.
+Switchblade 08f3290 found no repeatable first-tile regression. Without
+sampling, 70-file median first tiles took 123 ms reference and 104 ms
+trial. Including sampled direct children reduced the apparent SSD disk
+gap to 33.68 versus 35.32 MiB.
+
+Both apps matched metadata on 16 fresh Tower movies with zero server
+residency verified per pass. Physical device counters showed 844 versus
+796 KiB median reads for Abner probes and overlapping 9.70–10.70 MiB
+for Switchblade ingest. The full Tower trees also retained all 97
+posters. See both linked reports for limitations. Repeat first-frame
+and seek tails and make separate default decisions for each client.
+F3 can proceed independently.
 
 ### F3 — Abner metadata transactions
 
