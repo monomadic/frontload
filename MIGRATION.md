@@ -129,18 +129,42 @@ posters. See both linked reports for limitations. Repeat first-frame
 and seek tails and make separate default decisions for each client.
 F3 can proceed independently.
 
-### F3 — Abner metadata transactions
+#### F2 decisions, 2026-12-22
 
-After F1 this can proceed independently of inspection. Exercise combined edits
-for title, rotation, global tags and chapters. Preserve targeted tags, chapter
-UIDs, editions and attachments. Close gaps in Frontload before removing Abner's
-manual reseating code. Test both sufficient and exhausted reserve, stale plans,
-interrupted writes and recovery on APFS and SMB using disposable copies.
+The decisions below supersede the earlier trial notes. Switchblade
+658bce4 enables Frontload on eligible movie thumbnail cache misses.
+Set SB_FRONTLOAD_MOVIE=0 for the previous path. Both paths matched all
+70 SSD and 97 Tower posters under normal hardware access. Across 64
+samples per policy and volume, the median probe-to-first-frame fell
+from 59.2 to 41.9 ms on SSD and 82.6 to 45.1 ms on Tower. Exact seek
+positions matched. The standalone comparison exercises the two probe
+policies explicitly. The default change is scoped to thumbnail ingest.
 
-Abner owns the ABNER_PIPELINE and ABNER_SOURCE values, lineage and restore UI.
-Round-trip large documents through MKV and WebM, including a second generation.
-Keep post-publication stamp failure a warning. Treat MP4/MOV pipeline embedding
-as an optional follow-up requiring a tested key mapping and round trip.
+Abner retains indexed inspection. The 128 KiB window saved eight calls
+across the four DJI movies but increased requested bytes across the set
+by 40%. The shared window remains 32 KiB. The reports linked above
+include median and tail measurements and decoder limitations.
+
+### F3 — Abner metadata transactions (complete)
+
+Frontload 77ee78a supports planning Segment title and display rotation
+alongside global tags, track edits and chapters with
+`edit::Changes::plan_matroska`. TrackNumber identifies the rotation
+target. The planner reserves existing edits' trailing padding before
+placing adjacent edits. Chapter rewrites retain absent optional edition
+IDs. After journal rollback the editor reacquires the live file and
+checks the journal again before recording its identity.
+
+Abner now delegates header placement and pipeline stamp replacement to
+Frontload. It retains its own document, source lineage, restore logic
+and warning policy. Two-generation MKV and WebM documents with 128 KiB
+of processor data survived combined edits locally and on Tower. Checks
+covered packet identity, chapter and edition IDs, rotation, title,
+track and chapter targets, MKV attachment bytes and source hashes.
+Frontload tests cover both reserve cases and stale plans. The interrupted
+Matroska test verifies byte-for-byte rollback and the next successful
+edit. Run with FRONTLOAD_SHARE set to a writable test directory for SMB.
+MP4/MOV pipeline embedding remains an optional follow-up.
 
 ### F4 — Reversible Save
 
