@@ -58,6 +58,21 @@ Then migrate Abner's probe and media_metadata readers. Preserve deadlines,
 raw colour declarations, processor checks and fallback readers. Compare
 timeline, playback and export positions for offset.mkv and VFR material.
 
+#### MP4/MOV duration and real-library results
+
+Frontload 7898229 exposes edit entries in bounded inspection. Use the sum
+of edit durations on the movie clock for video presentation. An empty edit
+consumes presentation time. The trimmed MOV decoded from 1.00 to 2.16 s,
+with a 2.20 s presentation and 1.08 s media duration. Abner follows the
+presentation clock. Switchblade keeps ffprobe format duration, which can
+also extend beyond the video when another track ends later.
+
+The [Abner benchmark](https://github.com/monomadic/abner/blob/main/docs/MOVIE-BENCH.md)
+and [Switchblade comparison](https://github.com/monomadic/switchblade/blob/master/benchmarks/frontload-f2.md)
+cover 16 matching SSD and SMB files. All video geometry, rate, codec and
+rotation comparisons agreed. Both apps retain their default readers pending
+cold storage measurements, broader coverage and end-to-end ingest checks.
+
 ### F3 — Abner metadata transactions
 
 After F1 this can proceed independently of inspection. Exercise combined edits
