@@ -198,10 +198,28 @@ the original video and audio packets. mpv played frames 10–29 of a 40-frame,
 10 fps H.264/PCM fixture for the interval [1 s, 3 s). Players ignoring ordered
 chapters can display all frames. Never use this for redaction.
 
+**Movie timing and geometry, 48d3d80.** The presentation planner supports
+MP4/MOV edits on a single video track with simple progressive timing.
+Each audio and video track retains its own original media offset. Repeated
+edits use that origin. The movie marker and per-track values allow an editor
+to restore original timing in memory. Reset removes those markers.
+Abner saves an upright fixed crop using clean aperture or Matroska PixelCrop
+and updates display geometry. Rotation uses a track matrix or rectangular
+ProjectionPoseRoll. Abner offers rotation as a new sibling only.
+
+Tests with 160×90, 10 fps H.264 and audio covered repeated edits and
+restoration, original frame times and per-packet hashes and timestamps.
+Abner passed seven checks on disposable Tower files under sparse inspection.
+FFmpeg matched every frame against a 120×64 crop at (10, 6) and a 90°
+counterclockwise transpose in all three formats. mpv image output honored
+rotation but produced 160×90 for MP4/MOV crops and 126×64 for MKV.
+Use rendered export for consistent visible bounds.
+
 The staged file requires space for the source and possibly a second copy
 for reseating. Plan costs currently go to the log. User-facing preview,
-disk-full and interruption checks, additional player coverage, other chapter
-layouts, Matroska crop and rotation and all MP4/MOV operations remain open.
+disk-full and interruption checks, additional players and more complex
+timing, geometry and chapter layouts remain open.
+
 Switchblade also pins 77ee78a and requests recovery before rating writes.
 Tower passed the rating and interrupted Matroska recovery tests.
 
