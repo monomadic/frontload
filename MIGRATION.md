@@ -73,6 +73,15 @@ cover 16 matching SSD and SMB files. All video geometry, rate, codec and
 rotation comparisons agreed. Both apps retain their default readers pending
 cold storage measurements, broader coverage and end-to-end ingest checks.
 
+Frontload f41ec12 adds movie-level text to the bounded video inspection
+through `movie_metadata_source`. Switchblade b4ea025 matched tag fields
+and pixel formats on all 16 files. Seven duration fallbacks remained.
+Warm median sweep time including fallback went from 337 to 151 ms on SSD
+and 643 to 321 ms on Tower. The separate Tower video-only measurements
+attributed over 99% of first-sweep time to open and fstat. Compare handle
+reuse in each app before changing range sizes. Keep physical I/O,
+cold-cache behaviour and end-to-end ingest as separate rollout checks.
+
 ### F3 — Abner metadata transactions
 
 After F1 this can proceed independently of inspection. Exercise combined edits

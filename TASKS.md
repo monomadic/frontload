@@ -37,6 +37,7 @@
 - [x] F2. Explicit indexed inspection for MP4/MOV and MKV/WebM, with shared chapter reads, cancellation and logical I/O limits.
 - [x] F2. Add bounded progressive MP4/MOV video inspection with raw nclx, nclc, ICC and codec declarations.
 - [x] F2. Expose track edits and separate presentation from media duration. Compare 16 real files on SSD and Tower SMB in both clients.
+- [x] F2. Share the bounded video source with movie text inspection and measure SMB open, stat and read phases in Switchblade.
 - [ ] F2. Expand colour and fallback coverage, measure cold physical reads and verify end-to-end Switchblade ingest before changing defaults.
 - [ ] F3. Test combined metadata edits against Abner pipeline documents, targeted tags, rotation, chapters, reserve exhaustion and interrupted replacement. Close any gaps.
 - [ ] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
