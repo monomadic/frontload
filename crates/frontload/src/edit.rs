@@ -1,4 +1,5 @@
 //! Preview and apply tags, track changes and chapters as one transaction.
+use crate::presentation::Edit;
 use crate::{
     chapters, inplace,
     mp4::edit::{self, Mp4Edit, Placement},
@@ -47,6 +48,7 @@ pub struct Plan {
     identity: [u64; 5],
     changes: Changes,
     extra: Option<Matroska>,
+    presentation: Option<Edit>,
 }
 
 fn identity(path: &Path) -> Result<[u64; 5]> {
@@ -55,7 +57,10 @@ fn identity(path: &Path) -> Result<[u64; 5]> {
 }
 
 impl Changes {
-    fn movie(&self, body: &[u8], family: tags::Family, wide: bool) -> Result<Mp4Edit> {
+    fn movie(&self, body: &[u8], family: tags::Family, wide: bool, op: Option<Edit>) -> Result<Mp4Edit> {
+        if let Some(op) = op {
+            return op.movie(body);
+        }
         let tagged = tags::mp4::edit_moov(body, &self.tags, family)?;
         let tracks = tracks::plan_mp4(&tagged, &self.tracks)?;
         match &self.chapters {
@@ -64,8 +69,11 @@ impl Changes {
         }
     }
 
-    fn matroska(&self, path: &Path, extra: Option<&Matroska>) -> Result<fastmkv::Mkv> {
+    fn matroska(&self, path: &Path, extra: Option<&Matroska>, op: Option<Edit>) -> Result<fastmkv::Mkv> {
         let mut file = fastmkv::open(path).map_err(|e| Error::Malformed(e.into()))?;
+        if let Some(op) = op {
+            op.matroska(path, &mut file)?;
+        }
         tags::stage(&mut file, &self.tags)?;
         if self.tracks.order.is_some() || !self.tracks.edits.is_empty() {
             if let Some(order) = &self.tracks.order {
@@ -95,22 +103,22 @@ impl Changes {
 
     /// Read metadata and plan without writing media. Resolve pending journals first.
     pub fn plan(&self, path: &Path) -> Result<Plan> {
-        self.prepare(path, None)
+        self.prepare(path, None, None)
     }
 
     /// Plan a Matroska transaction. Reject other containers before staging edits.
     pub fn plan_matroska(&self, path: &Path, extra: Matroska) -> Result<Plan> {
-        self.prepare(path, Some(extra))
+        self.prepare(path, Some(extra), None)
     }
 
-    fn prepare(&self, path: &Path, extra: Option<Matroska>) -> Result<Plan> {
+    pub(crate) fn prepare(&self, path: &Path, extra: Option<Matroska>, presentation: Option<Edit>) -> Result<Plan> {
         let _guard = inplace::begin(path)?;
         tracks::validate_changes(&self.tracks)?;
         let id = identity(path)?;
         let mut warnings = Vec::new();
         let mkv = crate::probe::sniff(&mut fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
         let placement = if mkv {
-            let file = self.matroska(path, extra.as_ref())?;
+            let file = self.matroska(path, extra.as_ref(), presentation)?;
             match file.plan() {
                 Ok(p) if p.new_len == p.old_len => {
                     let room = void_after(&file, &p);
@@ -127,7 +135,7 @@ impl Changes {
             if self.tracks.order.is_some() {
                 warnings.push("Reordering or omitting tracks keeps the original media bytes".into());
             }
-            edit::prepare(path, &|b, f, w| self.movie(b, f, w))?
+            edit::prepare(path, &|b, f, w| self.movie(b, f, w, presentation))?
         };
         let (method, bytes_changed, temporary_bytes, remaining_reserve) = match placement {
             Placement::Fits(p, r) if p.is_empty() => (Method::Unchanged, 0, 0, r),
@@ -150,6 +158,7 @@ impl Changes {
             identity: id,
             changes: self.clone(),
             extra,
+            presentation,
             method,
             bytes_changed,
             temporary_bytes,
@@ -192,9 +201,9 @@ impl Plan {
         }
         let c = &self.changes;
         if !crate::probe::sniff(&mut fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))? {
-            return edit::place(path, &|b, f, w| c.movie(b, f, w));
+            return edit::place(path, &|b, f, w| c.movie(b, f, w, self.presentation));
         }
-        let file = c.matroska(path, self.extra.as_ref())?;
+        let file = c.matroska(path, self.extra.as_ref(), self.presentation)?;
         match crate::mkv::plan_and_write(&file) {
             Ok(None) => Ok(Written::Unchanged),
             Ok(Some(m)) => Ok(Written::InPlace(m)),

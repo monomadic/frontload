@@ -37,6 +37,7 @@ pub mod chapters;
 pub mod check;
 pub mod convert;
 pub mod edit;
+pub mod presentation;
 pub mod inplace;
 pub mod inspect;
 pub mod mkv;

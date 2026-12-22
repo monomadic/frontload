@@ -7,6 +7,8 @@ use std::ops::Range;
 
 #[derive(Debug)]
 pub struct MovieVideo {
+    /// Movie carries a Frontload original-time marker.
+    pub editable_trim: bool,
     /// Original sample description, including container colour and codec configuration separately.
     pub entry: mp4::SampleEntry,
     pub quicktime: bool,
@@ -154,12 +156,14 @@ impl<S: ByteSource> Reader<'_, S> {
         self.movie = rest.clone();
         let mut scale = None;
         let mut selected = None;
+        let mut editable_trim = false;
         let mut track_count = 0;
         let mut text_left = 4 << 20;
         let mut tag_bytes = 2usize << 20;
         while !rest.is_empty() {
             let (kind, span) = self.next(&mut rest)?;
             match &kind {
+                b"fltv" => editable_trim=true,
                 b"mvex" | b"cmov" => return Err(unsupported()),
                 b"mvhd" => {
                     let at = if self.version(&span)? { 20 } else { 12 };
@@ -273,6 +277,7 @@ impl<S: ByteSource> Reader<'_, S> {
             }
         }
         Ok(MovieVideo {
+            editable_trim,
             entry,
             quicktime,
             rotation,
