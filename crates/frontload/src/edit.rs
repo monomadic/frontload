@@ -18,6 +18,15 @@ pub struct Changes {
     pub chapters: Option<chapters::Chapters>,
 }
 
+/// Matroska-only fields staged in the same transaction as tags, tracks and chapters.
+#[derive(Clone, Debug, Default)]
+pub struct Matroska {
+    /// Info/Title, independent of the TITLE tag. Some(None) removes it.
+    pub title: Option<Option<String>>,
+    /// TrackNumber and counterclockwise degrees. A missing angle removes display rotation.
+    pub rotation: Option<(u64, Option<f64>)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Unchanged,
@@ -37,6 +46,7 @@ pub struct Plan {
     path: PathBuf,
     identity: [u64; 5],
     changes: Changes,
+    extra: Option<Matroska>,
 }
 
 fn identity(path: &Path) -> Result<[u64; 5]> {
@@ -54,7 +64,7 @@ impl Changes {
         }
     }
 
-    fn matroska(&self, path: &Path) -> Result<fastmkv::Mkv> {
+    fn matroska(&self, path: &Path, extra: Option<&Matroska>) -> Result<fastmkv::Mkv> {
         let mut file = fastmkv::open(path).map_err(|e| Error::Malformed(e.into()))?;
         tags::stage(&mut file, &self.tags)?;
         if self.tracks.order.is_some() || !self.tracks.edits.is_empty() {
@@ -72,18 +82,35 @@ impl Changes {
         if let Some(c) = &self.chapters {
             file.set_chapters((!c.editions.is_empty()).then(|| chapters::matroska_body(&c.editions))).map_err(|e| Error::Unsupported(e.into()))?;
         }
+        if let Some(extra) = extra {
+            if let Some(title) = &extra.title {
+                file.set_title(title.as_deref()).map_err(|e| Error::Unsupported(e.into()))?;
+            }
+            if let Some((number, degrees)) = extra.rotation {
+                file.set_rotation(number, degrees).map_err(|e| Error::Unsupported(e.into()))?;
+            }
+        }
         Ok(file)
     }
 
     /// Read metadata and plan without writing media. Resolve pending journals first.
     pub fn plan(&self, path: &Path) -> Result<Plan> {
+        self.prepare(path, None)
+    }
+
+    /// Plan a Matroska transaction. Reject other containers before staging edits.
+    pub fn plan_matroska(&self, path: &Path, extra: Matroska) -> Result<Plan> {
+        self.prepare(path, Some(extra))
+    }
+
+    fn prepare(&self, path: &Path, extra: Option<Matroska>) -> Result<Plan> {
         let _guard = inplace::begin(path)?;
         tracks::validate_changes(&self.tracks)?;
         let id = identity(path)?;
         let mut warnings = Vec::new();
         let mkv = crate::probe::sniff(&mut fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))?;
         let placement = if mkv {
-            let file = self.matroska(path)?;
+            let file = self.matroska(path, extra.as_ref())?;
             match file.plan() {
                 Ok(p) if p.new_len == p.old_len => {
                     let room = void_after(&file, &p);
@@ -94,6 +121,9 @@ impl Changes {
                 Err(e) => return Err(Error::Unsupported(e.into())),
             }
         } else {
+            if extra.is_some() {
+                return Err(Error::Unsupported("Matroska fields require a Matroska file".into()));
+            }
             if self.tracks.order.is_some() {
                 warnings.push("Reordering or omitting tracks keeps the original media bytes".into());
             }
@@ -115,7 +145,17 @@ impl Changes {
                 (Method::Copy, size, size, r)
             }
         };
-        Ok(Plan { path: path.to_owned(), identity: id, changes: self.clone(), method, bytes_changed, temporary_bytes, remaining_reserve, warnings })
+        Ok(Plan {
+            path: path.to_owned(),
+            identity: id,
+            changes: self.clone(),
+            extra,
+            method,
+            bytes_changed,
+            temporary_bytes,
+            remaining_reserve,
+            warnings,
+        })
     }
 }
 
@@ -154,7 +194,7 @@ impl Plan {
         if !crate::probe::sniff(&mut fs::File::open(path)?).map_err(|e| Error::Malformed(e.into()))? {
             return edit::place(path, &|b, f, w| c.movie(b, f, w));
         }
-        let file = c.matroska(path)?;
+        let file = c.matroska(path, self.extra.as_ref())?;
         match crate::mkv::plan_and_write(&file) {
             Ok(None) => Ok(Written::Unchanged),
             Ok(Some(m)) => Ok(Written::InPlace(m)),

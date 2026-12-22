@@ -332,3 +332,39 @@ fn competing_editors_keep_both_edits() {
         assert_eq!(values(&p, System::Ilst, key), [Value::Text("saved".into())]);
     }
 }
+
+#[test]
+fn matroska_title_rotation_tags_and_chapters_commit_together() {
+    use frontload::{
+        chapters::{Chapters, Mark},
+        edit::{Changes, Matroska, Method},
+    };
+    let path = temp("combined-headers.mkv");
+    mkv_file(&path);
+    let extra = Matroska { title: Some(Some("Segment".into())), rotation: Some((1, Some(90.0))) };
+    let movie = temp("reject-matroska.mp4");
+    roomy(&movie, Brand::Mp4);
+    assert!(Changes::default().plan_matroska(&movie, extra.clone()).is_err());
+    let mut chapters = Chapters::from_marks(&[Mark { start_ns: 0, end_ns: None, title: "intro".into() }]);
+    chapters.editions[0].uid = Some(17);
+    chapters.editions[0].chapters[0].uid = 42;
+    let mut changes = Changes { chapters: Some(chapters.clone()), ..Default::default() };
+    let payload = "x".repeat(128 * 1024);
+    changes.tags = vec![text(System::Matroska, "DOCUMENT", &payload)];
+    let plan = changes.plan_matroska(&path, extra.clone()).unwrap();
+    assert_eq!(plan.method, Method::Copy);
+    let stale = changes.plan_matroska(&path, extra).unwrap();
+    assert_eq!(plan.apply().unwrap(), Written::Copied);
+    assert!(stale.apply().is_err());
+    assert_eq!(mkv::edit::open(&path).unwrap().title().as_deref(), Some("Segment"));
+    assert_eq!(mkv::edit::read(&path).unwrap().get("DOCUMENT"), Some(payload.as_str()));
+    assert_eq!(frontload::chapters::read(&path).unwrap().editions, chapters.editions);
+    let roll = || mkv::open(std::fs::File::open(&path).unwrap()).unwrap().tracks[0].video.as_ref().unwrap().projection.as_ref().map(|p| p.roll);
+    assert_eq!(roll(), Some(90.0));
+    let extra = Matroska { title: Some(Some("Changed".into())), rotation: Some((1, Some(180.0))) };
+    let plan = changes.plan_matroska(&path, extra).unwrap();
+    assert_eq!(plan.method, Method::InPlace);
+    plan.apply().unwrap();
+    assert_eq!(roll(), Some(180.0));
+    assert_eq!(mkv::edit::open(&path).unwrap().title().as_deref(), Some("Changed"));
+}
