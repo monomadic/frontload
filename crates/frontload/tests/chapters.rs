@@ -322,3 +322,26 @@ fn movie_empty_edit_keeps_presentation_separate_from_media() {
     assert_eq!(m.media_seconds(), 1.08);
     assert_eq!(m.seconds(), 2.2);
 }
+
+#[test]
+fn sparse_text_shares_the_movie_budget() {
+    use frontload::inspect::{Limits, movie_metadata_source};
+    for brand in [Brand::Mp4, Brand::Mov] {
+        let path = temp("movie-text.mov");
+        let mut options = WriterOptions::new(brand);
+        options.metadata = vec![("©nam".into(), "Title ★".into()), ("©ART".into(), "Artist".into())];
+        let mut w = Mp4Writer::new(rw(&path), options).unwrap();
+        let v = w.add_track(TrackConfig::new(entry(), 25)).unwrap();
+        w.write_sample(v, sample(0)).unwrap();
+        w.finish().unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let (m, t) = movie_metadata_source(&bytes, Limits { bytes: 1 << 20, calls: 100 }, || false).unwrap();
+        assert_eq!(m.track_count, 1);
+        assert_eq!(t, mp4::open(&bytes).unwrap().metadata);
+        assert_eq!(t.title(), Some("Title ★"));
+        assert_eq!(t.get("©ART"), Some("Artist"));
+        let exact = Limits { bytes: m.usage.bytes, calls: m.usage.calls };
+        assert!(movie_metadata_source(&bytes, exact, || true).is_err());
+        assert!(movie_metadata_source(&bytes, Limits { bytes: exact.bytes - 1, ..exact }, || false).is_err());
+    }
+}

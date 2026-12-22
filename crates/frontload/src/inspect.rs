@@ -2,7 +2,7 @@
 //! cluster. Budgets cover logical reads, including QuickTime chapter samples.
 //! They do not cap index memory or interrupt a blocked filesystem call.
 mod movie;
-pub use movie::{MovieVideo, movie_video, movie_video_source};
+pub use movie::{MovieVideo, movie_metadata_source, movie_video, movie_video_source};
 
 use crate::chapters::{self, Chapters, Source};
 use crate::probe::{Error, Info, ReadStats};

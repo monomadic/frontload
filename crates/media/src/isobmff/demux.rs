@@ -331,6 +331,16 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    /// Append text from a movie-level udta or meta payload under a shared text budget.
+    pub fn append_movie_text(&mut self, kind: FourCc, payload: &[u8], remaining: &mut usize) -> Result<()> {
+        match &kind.0 {
+            b"udta" => parse_udta(payload, self, remaining),
+            b"meta" => parse_meta(payload, self, remaining),
+            _ => return Err(Error::Invalid("expected udta or meta".into())),
+        }
+        Ok(())
+    }
+
     /// The value of the first entry whose key equals `key`.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())

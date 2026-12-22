@@ -11,6 +11,8 @@ pub struct MovieVideo {
     pub entry: mp4::SampleEntry,
     pub quicktime: bool,
     pub rotation: Option<u8>,
+    /// Number of trak boxes, including non-video tracks.
+    pub track_count: usize,
     pub movie_scale: u32,
     /// Raw track edits. Empty edits consume presentation time without consuming samples.
     pub edits: Vec<mp4::Edit>,
@@ -54,8 +56,20 @@ pub fn movie_video(path: &Path, limits: Limits, cancelled: impl Fn() -> bool) ->
 }
 
 pub fn movie_video_source(source: &impl ByteSource, limits: Limits, cancelled: impl Fn() -> bool) -> Result<MovieVideo, Error> {
+    scan(source, limits, cancelled, None)
+}
+
+/// Read video and movie-level text with a single source, window and I/O budget.
+/// Track names are deliberately excluded from format tags.
+pub fn movie_metadata_source(source: &impl ByteSource, limits: Limits, cancelled: impl Fn() -> bool) -> Result<(MovieVideo, mp4::Metadata), Error> {
+    let mut tags = mp4::Metadata::default();
+    let video = scan(source, limits, cancelled, Some(&mut tags))?;
+    Ok((video, tags))
+}
+
+fn scan(source: &impl ByteSource, limits: Limits, cancelled: impl Fn() -> bool, tags: Option<&mut mp4::Metadata>) -> Result<MovieVideo, Error> {
     let (mut video, usage) =
-        bounded(source, limits, cancelled, |src| Reader { src, window: Vec::new(), base: 0, movie: 0..0, remaining: 4096 }.parse())?;
+        bounded(source, limits, cancelled, |src| Reader { src, window: Vec::new(), base: 0, movie: 0..0, remaining: 4096 }.parse(tags))?;
     video.usage = usage;
     Ok(video)
 }
@@ -123,7 +137,7 @@ impl<S: ByteSource> Reader<'_, S> {
             Ok(u64::from(self.u32(span, at)?))
         }
     }
-    fn parse(mut self) -> Result<MovieVideo, Error> {
+    fn parse(mut self, mut tags: Option<&mut mp4::Metadata>) -> Result<MovieVideo, Error> {
         let mut rest = 0..self.src.len();
         let mut quicktime = true;
         let mut movie = None;
@@ -140,6 +154,9 @@ impl<S: ByteSource> Reader<'_, S> {
         self.movie = rest.clone();
         let mut scale = None;
         let mut selected = None;
+        let mut track_count = 0;
+        let mut text_left = 4 << 20;
+        let mut tag_bytes = 2usize << 20;
         while !rest.is_empty() {
             let (kind, span) = self.next(&mut rest)?;
             match &kind {
@@ -148,7 +165,18 @@ impl<S: ByteSource> Reader<'_, S> {
                     let at = if self.version(&span)? { 20 } else { 12 };
                     scale = Some(self.u32(&span, at)?);
                 }
-                b"trak" if selected.is_none() => {
+                b"udta" | b"meta" => {
+                    if let Some(tags) = tags.as_deref_mut() {
+                        let n = usize::try_from(span.end - span.start).map_err(|_| unsupported())?;
+                        tag_bytes = tag_bytes.checked_sub(n).ok_or_else(unsupported)?;
+                        tags.append_movie_text(FourCc(kind), self.bytes(&span, 0, n)?, &mut text_left).map_err(Error::Mp4)?;
+                    }
+                }
+                b"trak" => {
+                    track_count += 1;
+                    if selected.is_some() {
+                        continue;
+                    }
                     let media = self.find(span.clone(), b"mdia")?;
                     let handler = self.find(media.clone(), b"hdlr")?;
                     if self.bytes(&handler, 8, 4)? == b"vide" {
@@ -248,6 +276,7 @@ impl<S: ByteSource> Reader<'_, S> {
             entry,
             quicktime,
             rotation,
+            track_count,
             movie_scale: scale.ok_or_else(unsupported)?,
             edits: edits.unwrap_or_default(),
             track_duration,
