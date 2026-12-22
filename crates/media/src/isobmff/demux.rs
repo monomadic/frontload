@@ -74,6 +74,22 @@ pub struct Sample {
     pub description_index: u32,
 }
 
+/// Parse the payload of a version 0 or 1 elst box.
+pub fn edit_list(e: &[u8]) -> Result<Vec<Edit>> {
+    let mut edits = Vec::new();
+    let mut c = Cur::labeled(e, "elst");
+    let (v, _) = c.full_header()?;
+    if v > 1 {
+        return Err(Error::Invalid("unknown elst version".into()));
+    }
+    let n = c.count(if v == 1 { 20 } else { 12 })?;
+    for _ in 0..n {
+        let (segment_duration, media_time) = if v == 1 { (c.u64()?, c.i64()?) } else { (c.u32()? as u64, c.i32()? as i64) };
+        edits.push(Edit { segment_duration, media_time, media_rate: c.i32()? });
+    }
+    Ok(edits)
+}
+
 /// One edit list entry (`elst`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -913,13 +929,7 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
             }
             b"edts" => {
                 if let Some(e) = find(b.payload, b"elst") {
-                    let mut c = Cur::labeled(e, "elst");
-                    let (v, _) = c.full_header()?;
-                    let n = c.count(if v == 1 { 20 } else { 12 })?;
-                    for _ in 0..n {
-                        let (segment_duration, media_time) = if v == 1 { (c.u64()?, c.i64()?) } else { (c.u32()? as u64, c.i32()? as i64) };
-                        t.edits.push(Edit { segment_duration, media_time, media_rate: c.i32()? });
-                    }
+                    t.edits.extend(edit_list(e)?);
                 }
             }
             b"tref" => {

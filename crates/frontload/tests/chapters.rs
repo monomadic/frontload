@@ -294,3 +294,31 @@ fn sparse_movie_preserves_colour_and_skips_media() {
         }
     }
 }
+
+#[test]
+fn movie_empty_edit_keeps_presentation_separate_from_media() {
+    use frontload::inspect::{Limits, movie_video};
+    let p = temp("empty-edit.mov");
+    let mut w = Mp4Writer::new(rw(&p), WriterOptions::new(Brand::Mov)).unwrap();
+    let mut cfg = TrackConfig::new(entry(), 25);
+    cfg.edits = vec![
+        mp4::Edit { segment_duration: 1000, media_time: -1, media_rate: 65536 },
+        mp4::Edit { segment_duration: 1200, media_time: 2, media_rate: 65536 },
+    ];
+    let v = w.add_track(cfg).unwrap();
+    for i in 0..27 {
+        w.write_sample(v, sample(i)).unwrap();
+    }
+    w.finish().unwrap();
+    // Stale tkhd must not erase the empty edit.
+    let mut bytes = std::fs::read(&p).unwrap();
+    let tk = bytes.windows(4).position(|w| w == b"tkhd").unwrap() + 4;
+    assert_eq!(bytes[tk], 0);
+    bytes[tk + 20..tk + 24].copy_from_slice(&1080u32.to_be_bytes());
+    std::fs::write(&p, bytes).unwrap();
+    let m = movie_video(&p, Limits { bytes: 1 << 20, calls: 100 }, || false).unwrap();
+    assert_eq!(m.edits.len(), 2);
+    assert_eq!(m.edits[0].media_time, -1);
+    assert_eq!(m.media_seconds(), 1.08);
+    assert_eq!(m.seconds(), 2.2);
+}

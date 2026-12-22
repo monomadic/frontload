@@ -12,6 +12,8 @@ pub struct MovieVideo {
     pub quicktime: bool,
     pub rotation: Option<u8>,
     pub movie_scale: u32,
+    /// Raw track edits. Empty edits consume presentation time without consuming samples.
+    pub edits: Vec<mp4::Edit>,
     pub track_duration: u64,
     pub media_scale: u32,
     pub media_duration: u64,
@@ -25,7 +27,15 @@ impl MovieVideo {
     pub fn frame_rate(&self) -> f64 {
         self.samples as f64 * f64::from(self.media_scale) / self.sample_ticks as f64
     }
+    pub fn media_seconds(&self) -> f64 {
+        self.media_duration as f64 / f64::from(self.media_scale)
+    }
+    /// Video presentation on the movie clock, including gaps. This is not format duration.
     pub fn seconds(&self) -> f64 {
+        let ticks: u128 = self.edits.iter().map(|e| u128::from(e.segment_duration)).sum();
+        if ticks > 0 && self.movie_scale > 0 {
+            return ticks as f64 / f64::from(self.movie_scale);
+        }
         if self.track_duration > 0 && self.movie_scale > 0 {
             self.track_duration as f64 / f64::from(self.movie_scale)
         } else {
@@ -149,7 +159,25 @@ impl<S: ByteSource> Reader<'_, S> {
             }
         }
         let (track, media) = selected.ok_or_else(unsupported)?;
-        let tk = self.find(track, b"tkhd")?;
+        let mut children = track;
+        let mut tk = None;
+        let mut edits = None;
+        while !children.is_empty() {
+            let (kind, span) = self.next(&mut children)?;
+            match &kind {
+                b"tkhd" => tk = Some(span),
+                b"edts" => {
+                    let list = self.find(span, b"elst")?;
+                    let len = list.end - list.start;
+                    if edits.is_some() || len > 256 * 1024 {
+                        return Err(unsupported());
+                    }
+                    edits = Some(frontload_containers::isobmff::edit_list(self.bytes(&list, 0, len as usize)?).map_err(Error::Mp4)?);
+                }
+                _ => (),
+            }
+        }
+        let tk = tk.ok_or_else(unsupported)?;
         let wide = self.version(&tk)?;
         let track_duration = self.duration(&tk, if wide { 28 } else { 20 }, wide)?;
         let matrix = if wide { 52 } else { 40 };
@@ -221,6 +249,7 @@ impl<S: ByteSource> Reader<'_, S> {
             quicktime,
             rotation,
             movie_scale: scale.ok_or_else(unsupported)?,
+            edits: edits.unwrap_or_default(),
             track_duration,
             media_scale,
             media_duration,
