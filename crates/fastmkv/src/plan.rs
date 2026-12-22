@@ -158,7 +158,13 @@ impl Mkv {
         // follows it.
         let mut gap: Option<(u64, u64)> = None;
 
-        for w in self.work() {
+        // Each existing edit rewrites its entire trailing Void, even if
+        // its new body fits. Reserve those spans before assigning space
+        // to new elements or moving a neighbour backward into padding.
+        let work = self.work();
+        let reserved: Vec<_> = work.iter().filter_map(|w| w.old)
+            .map(|e| (e.offset, layout.padded_end(&e))).collect();
+        for w in work {
             let Some(old) = w.old else {
                 let bytes = element_min(w.id, w.body.as_deref().unwrap_or_default());
                 // A new element goes into padding in front of the clusters when there is
@@ -168,6 +174,7 @@ impl Mkv {
                     .chain(&rest)
                     .map(|p| (p.offset, p.offset + p.bytes.len() as u64))
                     .chain(gap.map(|(at, len)| (at, at + len)))
+                    .chain(reserved.iter().copied())
                     .collect();
                 if let Some((offset, leftover)) = self.front_room(bytes.len() as u64, &taken) {
                     moves.push(Move {
@@ -243,7 +250,10 @@ impl Mkv {
             //    it followed.
             let region_start = layout.padded_start(&old);
             let room = region_end - region_start;
-            if use_padding_before && gap.is_none() && room >= len + RESERVE {
+            if use_padding_before && gap.is_none() && room >= len + RESERVE
+                && !reserved.iter().any(|&(a,b)| a < old.offset && region_start < b)
+                && !rest.iter().any(|p| p.offset < old.offset && region_start < p.offset + p.bytes.len() as u64)
+            {
                 let to = region_end - len;
                 gap = Some((region_start, to - region_start));
                 rest.push(Patch { offset: to, bytes });

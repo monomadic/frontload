@@ -423,3 +423,15 @@ fn missing_version_requires_reseat_even_when_tracks_fit() {
         &[4]
     );
 }
+
+#[test]
+fn rotation_cannot_borrow_the_same_padding_as_an_edited_title() {
+    let tracks = el_crc(ebml::TRACKS, &track(3, 1, None));
+    let before = fixture(cat(&[ebml::void(512).unwrap(), tracks]), 0, Some(4));
+    let source = write("rotation-title", &before);
+    let mut file = fastmkv::open(&source.0).unwrap();
+    file.set_title(Some("Changed")).unwrap();
+    file.set_rotation(3, Some(90.)).unwrap();
+    assert_eq!(file.plan().unwrap_err().kind(), Some(Kind::NeedsReseat));
+    assert_eq!(std::fs::read(&source.0).unwrap(), before);
+}
