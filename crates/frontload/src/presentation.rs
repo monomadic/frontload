@@ -18,9 +18,14 @@ pub enum Edit {
     Crop(Option<[u32; 4]>),
     /// A multiple of 90 degrees.
     Rotate(i16),
-    /// Half-open range. None restores original timing.
+    /// A soft trim: every sample stays, and the file says which to play. Half-open range; None
+    /// restores original timing. MP4 and MOV only ([`crate::trim::soft_refusal`]); chapters are
+    /// moved with it, and come back with it. [`crate::trim::hard`] leaves the rest out instead.
     Trim(Option<(f64, f64)>),
 }
+/// Ordered chapters are no substitute: they take over the file's own chapters, and many players
+/// ignore them.
+pub(crate) const NO_MATROSKA_TRIM: &str = "Matroska cannot say where playback starts and ends";
 fn unsupported(msg: &str) -> Error {
     Error::Unsupported(msg.to_owned().into())
 }
@@ -73,7 +78,7 @@ impl Edit {
                     },
                 )
             }
-            Self::Trim(_) => return Err(unsupported("use ordered chapters for Matroska trims")),
+            Self::Trim(_) => return Err(unsupported(NO_MATROSKA_TRIM)),
         }
         .map_err(|e| Error::Unsupported(e.into()))
     }
@@ -91,6 +96,7 @@ impl Edit {
         } else {
             None
         };
+        let chapter_ids: Vec<u32> = moov.iter().filter(|k| &k.kind == b"trak").flat_map(crate::chapters::chap_refs).collect();
         let mut video_count = 0;
         let mut timing = None;
         let mut marked = None;
@@ -102,10 +108,14 @@ impl Edit {
             }
             let kids = track.kids(0)?;
             if let Self::Trim(range) = self {
-                require(video || &kind == b"soun", "trim requires only video and audio tracks")?;
+                let chapters = chapter_ids.contains(&u32at(&header(one(kids, b"tkhd")?, 84)?, 12)?);
+                require(
+                    video || &kind == b"soun" || chapters,
+                    "it has a track that is not video, sound or chapters, which would not move with the trim",
+                )?;
                 let has = kids.iter().any(|b| &b.kind == b"fltr");
                 require(marked.replace(has).is_none_or(|v| v == has), "partial trim markers")?;
-                let result = trim(kids, scale, duration, range)?;
+                let result = trim(kids, scale, duration, range, chapters)?;
                 if let Some(prev) = timing {
                     require(prev == result, "inconsistent track edits")?;
                 }
@@ -114,9 +124,12 @@ impl Edit {
                 geometry(kids, self)?;
             }
         }
-        require(video_count == 1, "expected one video track")?;
+        require(video_count == 1, "it does not have exactly one video track")?;
         if let Some(((_, prior_start), new_duration)) = timing {
             require(prior.is_some() == marked.unwrap_or(false) && prior.unwrap_or(0) == prior_start, "stale movie trim marker")?;
+            if let Self::Trim(range) = self {
+                chapter_list(&mut moov, scale, prior.map(|start| (start, start + duration)), range)?;
+            }
             moov.retain(|b| &b.kind != b"fltv");
             if let Self::Trim(Some((start, _))) = self {
                 let mut p = b"FLV1".to_vec();
@@ -201,14 +214,124 @@ fn geometry(kids: &mut [Bx], op: Edit) -> Result<()> {
     Ok(())
 }
 
-fn edit_list(duration: u32, offset: u32) -> Bx {
-    let bytes = [0, 1, duration, offset, 65536].into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
+fn edit_list(edits: &[(u32, u32)]) -> Bx {
+    let head = [0, edits.len() as u32].into_iter();
+    let bytes = head.chain(edits.iter().flat_map(|e| [e.0, e.1, 65536])).flat_map(u32::to_be_bytes).collect::<Vec<_>>();
     Bx::new(b"edts", vec![], vec![Bx::leaf(b"elst", &bytes)])
 }
 
-// Store only scalar timing, never serialized boxes from an untrusted source.
+/// The Nero chapter list, `moov/udta/chpl`, holds plain times that no edit list moves. It is
+/// rewritten for the range, and its original waits in `flcp` for the trim to come off.
+fn chapter_list(moov: &mut Vec<Bx>, scale: u32, prior: Option<(u32, u32)>, range: Option<(f64, f64)>) -> Result<()> {
+    let saved = moov.iter().find(|b| &b.kind == b"flcp").map(|b| b.payload().to_vec());
+    require(saved.is_none() || prior.is_some(), "stale chapter marker")?;
+    let now = match moov.iter_mut().find(|b| &b.kind == b"udta") {
+        Some(udta) => udta.kids(0)?.iter().find(|b| &b.kind == b"chpl").map(|b| b.payload().to_vec()),
+        None => None,
+    };
+    let units = |s: f64| (s * 1e7).round() as u64;
+    if let Some((start, end)) = prior {
+        let expected = saved
+            .as_deref()
+            .map(|p| shift_chapters(p, units(f64::from(start) / f64::from(scale)), units(f64::from(end) / f64::from(scale))))
+            .transpose()?;
+        require(expected == now, "the chapters changed since the trim")?;
+    }
+    let Some(original) = saved.or(now) else { return Ok(()) };
+    moov.retain(|b| &b.kind != b"flcp");
+    let new = match range {
+        Some((a, b)) => {
+            // On the movie's clock, as the marker says it.
+            let on = |s: f64| Ok::<_, Error>(units(f64::from(ticks(s * f64::from(scale))?) / f64::from(scale)));
+            let shifted = shift_chapters(&original, on(a)?, on(b)?)?;
+            moov.push(Bx::leaf(b"flcp", &original));
+            shifted
+        }
+        None => original,
+    };
+    put(one(moov, b"udta")?.kids(0)?, |b| &b.kind == b"chpl", Some(Bx::leaf(b"chpl", &new)));
+    Ok(())
+}
+
+/// A `chpl` payload cut to `a..b`, in its own units of 100 ns. The chapter running at `a` starts
+/// at 0.
+fn shift_chapters(p: &[u8], a: u64, b: u64) -> Result<Vec<u8>> {
+    require(p.len() >= 9 && p[0] == 1, "unsupported chapter list")?;
+    let mut list: Vec<(u64, &[u8])> = Vec::new();
+    let mut at = 9;
+    for _ in 0..p[8] {
+        let (start, rest) = p.get(at..).and_then(|e| e.split_first_chunk()).ok_or_else(|| unsupported("short chapter list"))?;
+        let title = rest.first().and_then(|n| rest.get(..=usize::from(*n))).ok_or_else(|| unsupported("short chapter list"))?;
+        list.push((u64::from_be_bytes(*start), title));
+        at += 8 + title.len();
+    }
+    require(at == p.len() && list.windows(2).all(|w| w[0].0 <= w[1].0), "unsupported chapter list")?;
+    let first = list.partition_point(|c| c.0 <= a).saturating_sub(1);
+    let kept: Vec<_> = list[first.min(list.len())..].iter().filter(|c| c.0 < b).collect();
+    let mut out = p[..8].to_vec();
+    out.push(kept.len() as u8);
+    for (start, title) in kept {
+        out.extend(start.saturating_sub(a).to_be_bytes());
+        out.extend(*title);
+    }
+    Ok(out)
+}
+
+/// Whether a trim could be planned at all, whatever its range.
+pub(crate) fn check_trim(path: &Path) -> Result<()> {
+    let mut f = File::open(path)?;
+    let tops = crate::mp4::boxes::top_level(&mut f)?;
+    let moov = tops.iter().find(|t| &t.kind == b"moov").ok_or_else(|| Error::Malformed("no moov".into()))?;
+    let raw = crate::mp4::boxes::read_at(&mut f, moov.offset, moov.size)?;
+    let (_, hl, _) = crate::mp4::boxes::header(&raw, moov.size)?;
+    let scale = u32at(&header(one(&mut parse(&raw[hl..])?, b"mvhd")?, 100)?, 12)?;
+    Edit::Trim(Some((0., 1. / f64::from(scale.max(1))))).movie(&raw[hl..]).map(|_| ())
+}
+
+/// A moov body with its soft trim, if it has one, taken off.
+pub(crate) fn without_trim(body: &[u8]) -> Result<Vec<u8>> {
+    if body.starts_with(TRIM_HEADER) { (Edit::Trim(None).movie(body)?.body)(0) } else { Ok(body.to_vec()) }
+}
+
+// Store only scalar timing, never serialized boxes from an untrusted source. (`flcp` is the one
+// exception: a chapter list, read through before it is put back.)
 // Each track retains its own encoder delay and original presentation length.
-fn trim(kids: &mut Vec<Bx>, scale: u32, duration: u32, range: Option<(f64, f64)>) -> Result<((u32, u32), u32)> {
+/// Where each sample of a track starts, on its own clock.
+fn sample_starts(stbl: &mut [Bx]) -> Result<Vec<u32>> {
+    let p = one(stbl, b"stts")?.payload();
+    require(p.len() >= 8 && p.len() as u64 == 8 + 8 * u64::from(u32at(p, 4)?), "invalid sample times")?;
+    let (mut at, mut out) = (0u32, Vec::new());
+    for run in p[8..].as_chunks::<8>().0 {
+        for _ in 0..u32at(run, 0)? {
+            require(out.len() < 1 << 16, "too many chapters")?;
+            out.push(at);
+            at = at.checked_add(u32at(run, 4)?).ok_or_else(|| unsupported("invalid sample times"))?;
+        }
+    }
+    Ok(out)
+}
+
+/// The edits that show `length` from `start`, both on the movie's clock, of media that begins at
+/// `base`. Chapters give their `starts`: one that is already running at `start` is shown from its
+/// own beginning for what is left of it, because FFmpeg misplaces every sample after an edit that
+/// begins inside one. The title is the same all through, so nothing else changes.
+fn edits(base: u32, start: u32, length: u32, (scale, rate): (u32, u32), starts: &[u32]) -> Result<Vec<(u32, u32)>> {
+    let time = ticks(f64::from(start) * f64::from(rate) / f64::from(scale))?;
+    let time = base.checked_add(time).filter(|v| *v <= i32::MAX as u32).ok_or_else(|| unsupported("media offset overflow"))?;
+    let next = starts.partition_point(|s| *s <= time);
+    let Some(&running) = next.checked_sub(1).and_then(|i| starts.get(i)).filter(|s| **s < time) else { return Ok(vec![(length, time)]) };
+    let left = match starts.get(next) {
+        Some(n) => ticks(f64::from(n.saturating_sub(base)) * f64::from(scale) / f64::from(rate))?.saturating_sub(start),
+        None => length,
+    };
+    Ok(match starts.get(next) {
+        Some(&n) if left == 0 => vec![(length, n)],
+        Some(&n) if left < length => vec![(left, running), (length - left, n)],
+        _ => vec![(length, running)],
+    })
+}
+
+fn trim(kids: &mut Vec<Bx>, scale: u32, duration: u32, range: Option<(f64, f64)>, chapters: bool) -> Result<((u32, u32), u32)> {
     let mut tk = header(one(kids, b"tkhd")?, 84)?;
     let track = u32at(&tk, 20)?;
     let md = header(one(one(kids, b"mdia")?.kids(0)?, b"mdhd")?, 24)?;
@@ -232,31 +355,36 @@ fn trim(kids: &mut Vec<Bx>, scale: u32, duration: u32, range: Option<(f64, f64)>
             }
         }
     }
-    let mut offset = 0;
+    let starts = if chapters { sample_starts(boxes)? } else { Vec::new() };
+    let mut current = Vec::new();
     let edited = kids.iter().any(|b| &b.kind == b"edts");
     if edited {
         let boxes = one(kids, b"edts")?.kids(0)?;
         let [list] = boxes.as_slice() else { return Err(unsupported("complex edit container")) };
         let p = list.payload();
         require(
-            &list.kind == b"elst" && p.len() == 20 && u32at(p, 0)? == 0 && u32at(p, 4)? == 1 && u32at(p, 8)? == track && u32at(p, 16)? == 65536,
-            "requires one normal-speed edit",
+            &list.kind == b"elst" && p.len() >= 20 && u32at(p, 0)? == 0 && p.len() as u64 == 8 + 12 * u64::from(u32at(p, 4)?),
+            "a track already has an edit list of its own",
         )?;
-        offset = u32at(p, 12)?;
-        require(offset <= i32::MAX as u32, "empty or negative edit")?;
+        for e in p[8..].as_chunks::<12>().0 {
+            require(u32at(e, 8)? == 65536 && u32at(e, 4)? <= i32::MAX as u32, "a track already has an edit list of its own")?;
+            current.push((u32at(e, 0)?, u32at(e, 4)?));
+        }
+        require(current.iter().map(|e| u64::from(e.0)).sum::<u64>() == u64::from(track), "a track already has an edit list of its own")?;
     }
     let marked = kids.iter().any(|b| &b.kind == b"fltr");
     let to_media = |v: u32| ticks(f64::from(v) * f64::from(rate) / f64::from(scale));
     let (original, length, base, had_edit, prior_start) = if marked {
         let p = one(kids, b"fltr")?.payload();
-        require(p.len() == 24 && p.starts_with(b"FLT1") && edited && track == duration, "foreign or stale trim marker")?;
+        require(p.len() == 24 && p.starts_with(b"FLT1") && edited && track <= duration, "foreign or stale trim marker")?;
         let start = u32at(p, 20)?;
         let base = u32at(p, 12)?;
         let flag = u32at(p, 16)?;
-        require(flag <= 1 && (flag == 1 || base == 0) && base.checked_add(to_media(start)?) == Some(offset), "modified trim origin")?;
+        require(flag <= 1 && (flag == 1 || base == 0) && edits(base, start, track, (scale, rate), &starts)? == current, "modified trim origin")?;
         (u32at(p, 4)?, u32at(p, 8)?, base, flag == 1, start)
     } else {
-        (duration, track, offset, edited, 0)
+        require(current.len() <= 1, "a track already has an edit list of its own")?;
+        (duration, track, current.first().map_or(0, |e| e.1), edited, 0)
     };
     require(
         length > 0
@@ -265,17 +393,18 @@ fn trim(kids: &mut Vec<Bx>, scale: u32, duration: u32, range: Option<(f64, f64)>
             && u64::from(base) + u64::from(to_media(length)?) <= u64::from(media) + u64::from(delay) + u64::from(rate.div_ceil(scale)),
         "inconsistent original duration",
     )?;
-    let mut next = had_edit.then(|| edit_list(length, base));
+    let mut next = had_edit.then(|| edit_list(&[(length, base)]));
     let mut marker = None;
     let (mut movie_len, mut track_len) = (original, length);
     if let Some((a, b)) = range {
         let start = ticks(a * f64::from(scale))?;
         let end = ticks(b * f64::from(scale))?;
-        require(start < end && end <= length, "trim exceeds original track bounds")?;
-        let time = base.checked_add(to_media(start)?).filter(|v| *v <= i32::MAX as u32).ok_or_else(|| unsupported("media offset overflow"))?;
+        // Audio and chapters can end a little before the video does.
+        let stop = end.min(length);
+        require(start < stop && end <= original, "trim exceeds original track bounds")?;
         movie_len = end - start;
-        track_len = movie_len;
-        next = Some(edit_list(movie_len, time));
+        track_len = stop - start;
+        next = Some(edit_list(&edits(base, start, track_len, (scale, rate), &starts)?));
         let mut payload = b"FLT1".to_vec();
         for v in [original, length, base, u32::from(had_edit), start] {
             payload.extend(v.to_be_bytes());

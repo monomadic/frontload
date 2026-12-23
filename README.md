@@ -25,6 +25,7 @@ frontload::tracks::change(path, &changes)?;              // language, name, flag
 let plan = edits.plan(path)?; plan.apply()?;             // tags, tracks and chapters in one write
 frontload::repair::repair(src, dst, Default::default())?; // fix a broken file into a new one
 frontload::convert::convert(src, dst, &Default::default())?; // MKV <-> MP4/MOV, no re-encoding
+frontload::trim::hard(src, dst, (10., 20.), &Default::default())?; // only those seconds, no re-encoding
 ```
 
 | Module | What it does |
@@ -40,6 +41,7 @@ frontload::convert::convert(src, dst, &Default::default())?; // MKV <-> MP4/MOV,
 | `tracks` | Track language, name, default and forced flags, order and removal. |
 | `edit` | Several kinds of edit planned and applied as one transaction. |
 | `repair` | Diagnoses and fixes damaged or badly laid out files. |
+| `trim`, `presentation` | Hard trims into a new file; soft trims, crops and rotation the file only describes. |
 | `convert` | MKV to MP4/MOV and back, with sidecars for what the target cannot hold. |
 
 `frontload::inplace` makes small edits safe. On APFS it clones the file, edits the clone and
@@ -110,6 +112,16 @@ Timestamps are exact from MKV to MP4 and within 0.05 ms the other way.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
 the file will be (`Plan`) so the reserve fits.
+
+## Trims
+
+A **soft trim** (`presentation::Edit::Trim`) keeps every packet; the file says where playback
+starts and ends, and the trim can be widened or taken off. MP4 and MOV can say that. Matroska
+cannot, and ordered chapters are no substitute: they take over the file's own chapters and many
+players ignore them. `trim::soft_refusal` says why a file cannot take one.
+
+A **hard trim** (`trim::hard`) writes a new file that holds only the range, in the same
+container, without re-encoding. It starts on a keyframe, and ends on one or at the end.
 
 ## Editing transactions
 

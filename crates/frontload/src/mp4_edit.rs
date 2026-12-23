@@ -9,7 +9,8 @@ pub(crate) fn u32b(v: u32) -> [u8; 4] {
     v.to_be_bytes()
 }
 
-/// The movie's timescale, duration and next track ID, from `mvhd`.
+/// The movie's timescale, duration and next track ID, from `mvhd`. The ID is one no track has,
+/// whatever `mvhd` says: FFmpeg leaves it at 2 in a fragmented file.
 pub(crate) fn mvhd(moov: &[Bx]) -> Result<(u32, u64, u32)> {
     let Some(b) = moov.iter().find(|b| &b.kind == b"mvhd") else { return Err(Error::Malformed("no mvhd".into())) };
     let p = b.payload();
@@ -21,6 +22,8 @@ pub(crate) fn mvhd(moov: &[Bx]) -> Result<(u32, u64, u32)> {
         (u32::from_be_bytes(at(12..16)?.try_into().unwrap_or_default()), u64::from(u32::from_be_bytes(at(16..20)?.try_into().unwrap_or_default())))
     };
     let next = u32::from_be_bytes(at(p.len().saturating_sub(4)..p.len())?.try_into().unwrap_or_default());
+    let ids: Vec<u32> = moov.iter().filter(|b| &b.kind == b"trak").filter_map(crate::mp4::boxes::track_id).map(|id| id as u32).collect();
+    let next = if next == 0 || ids.iter().any(|id| *id >= next) { ids.iter().max().map_or(1, |m| m.saturating_add(1)) } else { next };
     Ok((ts.max(1), dur, next))
 }
 

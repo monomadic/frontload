@@ -28,6 +28,8 @@
 //! - [`repair`] diagnoses and fixes damaged or badly laid out files.
 //! - [`convert`] moves the packets between Matroska and MP4/MOV without re-encoding, with
 //!   sidecars for what the target cannot hold, and restores them when converting back.
+//! - [`trim`] writes a new file with only the packets of a range, and says which files can
+//!   take a soft trim ([`presentation`]) instead.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -47,6 +49,7 @@ pub mod repair;
 pub mod subtitles;
 pub mod tags;
 pub mod tracks;
+pub mod trim;
 pub mod verify;
 
 pub use check::{Finding, Report, check};

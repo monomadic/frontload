@@ -175,7 +175,8 @@ explicit replacement. Test each container and operation separately.
 | Operation | MP4 / MOV | Matroska |
 | --- | --- | --- |
 | Crop | Clean aperture and display geometry | PixelCrop and display geometry |
-| Trim | Edit lists and track/movie timing | Ordered chapters |
+| Soft trim | Edit lists and track/movie timing | None: Matroska has no such field |
+| Hard trim | New file holding only the range | New file holding only the range |
 | Rotation | Track matrix | Projection metadata |
 
 Preserve all original samples and keep audio aligned. Compose with existing edits
@@ -186,17 +187,28 @@ player limitations and keep unsupported combinations disabled.
 
 Abner retains Save to a new sibling, confirmation for Save In Place, undo and
 on-disk state. Test repeated saves, cancellation, disk-full failure and recovery.
-A metadata trim leaves removed content recoverable.
+A soft trim leaves removed content recoverable. Never use it for redaction.
 
-**First integration in Abner.** A single trim of a finalized, zero-origin
-Matroska segment uses Frontload 77ee78a on an unpublished copy. A dedicated
-ChapterStringUID identifies the editable interval. Existing foreign chapters
-and chapter-targeted tags block the operation. Abner restores full source
-bounds in Timeline, gives a valid project priority, and removes the ordered
-edition when the user restores the whole clip. Both publication modes keep
-the original video and audio packets. mpv played frames 10–29 of a 40-frame,
-10 fps H.264/PCM fixture for the interval [1 s, 3 s). Players ignoring ordered
-chapters can display all frames. Never use this for redaction.
+**Soft and hard trims.** A soft trim keeps every packet, and the file says where
+playback starts and ends. MP4 and MOV can say that. Matroska cannot: an ordered
+chapter edition only looks like it, takes over the file's own chapters, and many
+players ignore it. Abner's first integration wrote such editions. It no longer
+does, and only reads and removes the ones it wrote. `trim::soft_refusal(path)`
+says whether a file can take a soft trim, or why not.
+
+`trim::hard(src, dst, range, options)` leaves the rest out instead, in the same
+container, without re-encoding. The range must start on a video keyframe and end
+on one, or at the end. Track headers, tags and attachments are the source's own
+bytes; chapters move with the range. Audio is cut at packets: an MP4 says where
+in them to start and stop, a Matroska file cannot. Frames shown before the end
+keyframe but decoded from it (open groups) keep that keyframe in the file;
+`Report::extra_frames` counts it. Refused: more than one video track, a track
+whose edit list rearranges it, ordered chapters, and what a copy refuses.
+
+A soft trim also moves the chapters: the chapter track by its edit list, starting
+at a chapter's own first sample because FFmpeg misplaces the rest otherwise, and
+the `chpl` list by rewriting it, with the original kept in `moov/flcp`. Reset
+restores both exactly.
 
 **Movie timing and geometry, 48d3d80.** The presentation planner supports
 MP4/MOV edits on a single video track with simple progressive timing.

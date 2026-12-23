@@ -273,7 +273,7 @@ pub const MAX_MP4_CHAPTERS: usize = 255;
 pub const MAX_MP4_TITLE_BYTES: usize = 255;
 
 /// The IDs a trak's `tref/chap` names.
-fn chap_refs(trak: &Bx) -> Vec<u32> {
+pub(crate) fn chap_refs(trak: &Bx) -> Vec<u32> {
     let Ok(kids) = crate::mp4::boxes::parse(trak.payload()) else { return Vec::new() };
     let Some(tref) = kids.iter().find(|k| &k.kind == b"tref") else { return Vec::new() };
     let Ok(refs) = crate::mp4::boxes::parse(tref.payload()) else { return Vec::new() };

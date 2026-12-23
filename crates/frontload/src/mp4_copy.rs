@@ -17,6 +17,9 @@
 //! correct (`saio`, `iloc`), and a chunk that is not inside a box carried over. The copy is checked with [`crate::verify`] before it is kept: a copy that
 //! lost a packet or a box is deleted and reported.
 
+#[path = "mp4_trim.rs"]
+pub(crate) mod trim;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
