@@ -35,6 +35,16 @@ pub enum Method {
     Copy,
 }
 
+/// Read-only estimate. Cannot be applied. A writer must plan again on its actual target.
+#[derive(Debug)]
+pub struct Preview {
+    pub method: Method,
+    pub bytes_changed: u64,
+    pub temporary_bytes: u64,
+    pub remaining_reserve: u64,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct Plan {
     pub method: Method,
@@ -113,6 +123,24 @@ impl Changes {
 
     pub(crate) fn prepare(&self, path: &Path, extra: Option<Matroska>, presentation: Option<Edit>) -> Result<Plan> {
         let _guard = inplace::begin(path)?;
+        self.inspect(path, extra, presentation)
+    }
+
+    pub(crate) fn preview(&self, path: &Path, op: Edit) -> Result<Preview> {
+        if inplace::journal_path(path).try_exists()? {
+            return Err(Error::Unsupported("Recover the pending edit before saving".into()));
+        }
+        let p = self.inspect(path, None, Some(op))?;
+        Ok(Preview {
+            method: p.method,
+            bytes_changed: p.bytes_changed,
+            temporary_bytes: p.temporary_bytes,
+            remaining_reserve: p.remaining_reserve,
+            warnings: p.warnings,
+        })
+    }
+
+    fn inspect(&self, path: &Path, extra: Option<Matroska>, presentation: Option<Edit>) -> Result<Plan> {
         tracks::validate_changes(&self.tracks)?;
         let id = identity(path)?;
         let mut warnings = Vec::new();

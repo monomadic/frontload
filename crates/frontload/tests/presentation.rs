@@ -40,7 +40,11 @@ fn exercise(ext: &str) {
     let packets = verify::packets(&path).unwrap();
     assert_eq!(packets.len(), 2);
     let apply = |op: Edit| {
+        let estimate = op.preview(&path).unwrap();
         let plan = op.plan(&path).unwrap_or_else(|e| panic!("{ext} {op:?} plan {e}"));
+        assert_eq!(estimate.method, plan.method);
+        assert_eq!(estimate.temporary_bytes, plan.temporary_bytes);
+        assert_eq!(estimate.remaining_reserve, plan.remaining_reserve);
         plan.apply().unwrap_or_else(|e| panic!("{ext} {op:?} apply {e}"));
         let after = verify::packets(&path).unwrap();
         assert_eq!(after.len(), packets.len());
@@ -52,6 +56,11 @@ fn exercise(ext: &str) {
     let movie = || mp4::open(&File::open(&path).unwrap()).unwrap();
     let video = || mkv::open(File::open(&path).unwrap()).unwrap().tracks[0].video.clone().unwrap();
     let before = fs::read(&path).unwrap();
+    let journal = frontload::inplace::journal_path(&path);
+    fs::write(&journal, b"pending").unwrap();
+    assert!(Edit::Rotate(90).preview(&path).is_err());
+    assert_eq!(fs::read(&journal).unwrap(), b"pending");
+    fs::remove_file(journal).unwrap();
     assert!(Edit::Crop(Some([150, 1, 20, 20])).plan(&path).is_err());
     assert!(Edit::Rotate(12).plan(&path).is_err());
     assert!(before == fs::read(&path).unwrap());

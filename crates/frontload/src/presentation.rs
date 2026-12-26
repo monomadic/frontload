@@ -53,10 +53,21 @@ fn header(b: &Bx, min: usize) -> Result<Vec<u8>> {
 impl Edit {
     /// Preview placement and workspace. Applying checks source identity again.
     pub fn plan(self, path: &Path) -> Result<Plan> {
+        self.validate()?;
+        Changes::default().prepare(path, None, Some(self))
+    }
+
+    /// Estimate costs without taking a write lock or recovering pending journals.
+    pub fn preview(self, path: &Path) -> Result<crate::edit::Preview> {
+        self.validate()?;
+        Changes::default().preview(path, self)
+    }
+
+    fn validate(self) -> Result<()> {
         if let Self::Rotate(angle) = self {
             require(angle % 90 == 0, "expected quarter turns")?;
         }
-        Changes::default().prepare(path, None, Some(self))
+        Ok(())
     }
     pub(crate) fn matroska(self, path: &Path, file: &mut fastmkv::Mkv) -> Result<()> {
         let f =
