@@ -51,10 +51,12 @@
   - [x] Add MP4/MOV presentation timing, aperture and matrix edits, Matroska PixelCrop and Abner rotation copies. Verify packet identity, expandable bounds and player behavior on real files.
   - [x] Preview write costs and verify local disk-full, interrupted publication and collision-safe recovery in Abner.
   - [ ] Expand chapter, timing, player and geometry support. See MIGRATION.md for mpv crop limitations.
-- [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
+- [x] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
   - [x] Integrate the single-range MP4/MOV hard trim in Abner and compare packet payloads.
   - [x] Check edited and deleted MP4/MOV chapters, packet hashes and Switchblade seeks on disposable Tower files.
   - [x] Adopt Matroska streaming and multi-range movie writing in Abner for compatible layouts. Verify live playback, checkpoint recovery, selected packet hashes and large SSD/SMB copies (Abner aa8f2eb).
   - [x] Verify both reserve overflows, mixed encoded/copied movies, video-only exports, 18 conversion cases and SSD/Tower device writes (Abner c8699a0).
-  - [ ] Cover subtitle-bearing movie renders, remaining audio and auxiliary tracks, and post-export pipeline stamp layout on large real files.
+  - [x] Cover subtitle-bearing movie renders, remaining audio and auxiliary tracks, and post-export pipeline stamp layout on large real files.
 - [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.
+  - [x] Compare MP4/MOV indexes, selected packets and Abner display times on VFR, Main 10 and real movies.
+  - [ ] Compare decoded seeks, precision, A/V sync, cancellation, concurrency, cache reuse and cold/warm latency in both apps.

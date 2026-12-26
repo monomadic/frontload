@@ -243,7 +243,7 @@ chapter, timing and geometry coverage remains open.
 
 ### F5 — Streaming exports
 
-**Started.** Abner uses `trim::hard` for one hard MP4/MOV interval with
+**Complete for supported layouts.** Abner uses `trim::hard` for one hard MP4/MOV interval with
 matching extensions, all tracks and no geometry or pipeline work.
 Unsupported cases use the prior copier. Recovery jobs keep their old path.
 The staged movie is validated before publication. Tests compare H.264
@@ -287,8 +287,7 @@ renders can write previously completed packets and new frames through
 the same writer. Eighteen AVC/AAC cases cover all MP4, MOV and MKV
 source and destination pairs with audio first, both keeping audio and
 selecting video only. A separate MKV to MOV check covers asymmetric crop,
-rotation and colour. Subtitle-bearing movie renders and unsupported
-track layouts retain their prior writers.
+rotation and colour. At that point subtitle-bearing movie renders still used FilmCraft.
 
 The MP4 overflow test checked every sample after the media moved. Abner
 now recovers Matroska reserve overflow with a verified copy beside the
@@ -297,7 +296,20 @@ working file. A direct video-only MKV trial reduced physical writes from
 conversion stayed within 1 MiB of the previous writer on both volumes.
 See Abner docs/EXPORT-BENCH.md for device counter scope and packet checks.
 
-Inventory gaps in the existing writers against Abner's packet requirements.
+**Final F5 checks.** Abner now uses Frontload for captioned MP4 and MOV
+renders, including gap samples. Intermediate GOP repairs leave captions
+to the original source. A MOV cut with PCM, ALAC, AAC and captions advanced
+a linked timecode counter by ten frames. Discontinuous counters and unmapped
+auxiliary tracks are refused. Additional MP4 tests checked ordered packet
+hashes and audio decode for Opus, AC-3, E-AC-3, FLAC and MP3. Keep the
+existing fallback for incompatible indexes and specialized metadata work.
+
+Abner's real_pipeline_layout test verified unchanged cluster hashes and front
+indexes after stamping 3.29 GB and 1.29 GB MKVs. APFS used clone-and-swap,
+leaving 80,374 and 83,534 bytes of tag padding respectively. Switchblade
+a88e3f5 records the four warm midpoint seeks. See Abner docs/EXPORT-BENCH.md.
+
+**Acceptance criteria.** Inventory gaps in the existing writers against Abner's packet requirements.
 Accept copied and newly encoded packets with exact timestamps, codec configuration,
 track metadata, chapters and progress. Abner owns interval selection, smart
 rendering, GOP repair, cancellation policy, checkpoints and publication.
@@ -316,6 +328,24 @@ Keep literal file copies byte-identical. Editing, layout normalization and repai
 remain distinct user actions. Measure Switchblade's first seek on Abner outputs.
 
 ### F6 — Decide whether to share playback demuxing
+
+**Started in Abner, test only.** The movie_trial reader takes the same
+checked file handle as FilmCraft. It compares all sample offsets, sizes,
+presentation times, decode clocks, durations and sync tables, then compares
+target packets and sync predecessors at selected timestamps. It also checks
+the complete display grid against FilmCraft playback. Generated VFR H.264
+and HEVC Main 10 fixtures passed. Real HEVC with AAC, video-only HEVC and
+ProRes with AAC matched 16,323, 27,059 and 1,774 display times respectively.
+Run Abner's ignored real_movie_reader with ABNER_F6_REAL set to a movie.
+
+Prefer a trial below FilmCraft's MP4 decoder. Its open_reader currently
+builds a concrete movie index. Sharing that reader would keep codec setup,
+reference decoding and seeking in FilmCraft. A separate packet adapter would
+need a decoder input boundary plus explicit handling of edits, codec changes
+and preroll. Abner's 85543e2 exposes video_times for frame stepping while
+Switchblade's 2612079 lacks that API. Preserve Abner's Main 10 decode path.
+The packet trial does not establish decoded precision, synchronized playback
+or performance. Leave both production players unchanged until those pass.
 
 Compare a FilmCraft packet-source adapter with sharing frontload-containers readers
 underneath both libraries. Document fork differences, including Abner's frame
