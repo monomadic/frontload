@@ -244,7 +244,7 @@ chapter, timing and geometry coverage remains open.
 ### F5 — Streaming exports
 
 **Started.** Abner uses `trim::hard` for one hard MP4/MOV interval with
-matching extensions, all tracks and no chapter, geometry or pipeline work.
+matching extensions, all tracks and no geometry or pipeline work.
 Unsupported cases use the prior copier. Recovery jobs keep their old path.
 The staged movie is validated before publication. Tests compare H.264
 and AAC packet hashes, front moov, duration, cancellation and no-clobber
@@ -257,6 +257,15 @@ went from 3.94 to 3.81 ms and MOV from 3.92 to 3.88 ms, below the polling
 resolution for a meaningful difference. Six metadata reads per file,
 with 342 more bytes for MP4 and 428 more for MOV. Repeat at library scale
 and on Tower before making performance claims.
+
+**Chapter edits on Tower.** Abner selects the remaining chapters on the
+output timeline and adds the cut origin for `trim::hard`. Explicitly empty
+editions remove old chapters. Local and SMB tests covered replacing and
+deleting chapters, reopening in Abner and comparing H.264 and AAC packets.
+ffprobe confirmed both titles at 0.25 and 1.50 s on both writers. Switchblade
+`b9e52d3` records the warm Tower results. Inspection used seven reads in
+each case and midpoint seek medians differed by less than 0.1 ms. Large
+real exports and cold server access still need separate measurements.
 
 Inventory gaps in the existing writers against Abner's packet requirements.
 Accept copied and newly encoded packets with exact timestamps, codec configuration,

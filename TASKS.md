@@ -53,4 +53,5 @@
   - [ ] Expand chapter, timing, player and geometry support. See MIGRATION.md for mpv crop limitations.
 - [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
   - [x] Integrate the single-range MP4/MOV hard trim in Abner and compare packet payloads.
+  - [x] Check edited and deleted MP4/MOV chapters, packet hashes and Switchblade seeks on disposable Tower files.
 - [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.
