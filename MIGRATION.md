@@ -227,15 +227,36 @@ counterclockwise transpose in all three formats. mpv image output honored
 rotation but produced 160×90 for MP4/MOV crops and 126×64 for MKV.
 Use rendered export for consistent visible bounds.
 
-The staged file requires space for the source and possibly a second copy
-for reseating. Plan costs currently go to the log. User-facing preview,
-disk-full and interruption checks, additional players and more complex
-timing, geometry and chapter layouts remain open.
+**F4 reliability.** Both applications pin main at `11c3ebd`, including
+the trim work through `993f21d` and the SMB recovery fix from `77ee78a`.
+Switchblade recovers before rating writes. Its earlier Tower rating and
+interrupted Matroska recovery tests remain the network evidence.
 
-Switchblade also pins 77ee78a and requests recovery before rating writes.
-Tower passed the rating and interrupted Matroska recovery tests.
+Abner uses read-only presentation previews for staging size and reserve.
+Combined edits use a conservative allowance. A disposable 32 MiB HFS+
+image returned ENOSPC for sibling Save and both source replacement modes.
+Source hashes survived all three. Two-step publication restores the original
+after an install failure. After process exit between moves, `abner recover-save`
+takes the held original and refuses a collision. These are local filesystem
+checks. They do not simulate power loss or an SMB disconnect. Broader player,
+chapter, timing and geometry coverage remains open.
 
 ### F5 — Streaming exports
+
+**Started.** Abner uses `trim::hard` for one hard MP4/MOV interval with
+matching extensions, all tracks and no chapter, geometry or pipeline work.
+Unsupported cases use the prior copier. Recovery jobs keep their old path.
+The staged movie is validated before publication. Tests compare H.264
+and AAC packet hashes, front moov, duration, cancellation and no-clobber
+publication. This route copies existing packets only.
+
+Abner `32b3ea6` produced matched two-second local exports. Switchblade
+`ef727da` records ten warm measurements per writer and container in
+`benchmarks/frontload-f2.md`. All midpoint seeks landed. MP4 median seek
+went from 3.94 to 3.81 ms and MOV from 3.92 to 3.88 ms, below the polling
+resolution for a meaningful difference. Six metadata reads per file,
+with 342 more bytes for MP4 and 428 more for MOV. Repeat at library scale
+and on Tower before making performance claims.
 
 Inventory gaps in the existing writers against Abner's packet requirements.
 Accept copied and newly encoded packets with exact timestamps, codec configuration,

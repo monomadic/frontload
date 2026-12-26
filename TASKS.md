@@ -49,6 +49,8 @@
   - [x] First Abner integration for a single Matroska ordered trim. Withdrawn: Matroska takes no soft trim, only a hard one.
   - [x] Say which files take a soft trim (`trim::soft_refusal`), and carry chapters with one in MP4/MOV.
   - [x] Add MP4/MOV presentation timing, aperture and matrix edits, Matroska PixelCrop and Abner rotation copies. Verify packet identity, expandable bounds and player behavior on real files.
-  - [ ] Surface write costs before Save, verify disk-full and interrupted publication, and expand chapter, timing and geometry support. See MIGRATION.md for mpv crop limitations.
+  - [x] Preview write costs and verify local disk-full, interrupted publication and collision-safe recovery in Abner.
+  - [ ] Expand chapter, timing, player and geometry support. See MIGRATION.md for mpv crop limitations.
 - [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
+  - [x] Integrate the single-range MP4/MOV hard trim in Abner and compare packet payloads.
 - [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.
