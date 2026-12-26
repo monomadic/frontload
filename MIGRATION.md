@@ -267,6 +267,22 @@ ffprobe confirmed both titles at 0.25 and 1.50 s on both writers. Switchblade
 each case and midpoint seek medians differed by less than 0.1 ms. Large
 real exports and cold server access still need separate measurements.
 
+**Matroska and multiple ranges (Abner aa8f2eb).** Matroska renders,
+live preview and remuxes now use `mkv::Writer`. Direct AVC/HEVC and AAC
+copies with independent cuts avoid a movie intermediate. Abner restores
+live Duration in the reserved Info slot and accepts completed MKV or older
+intermediate movie checkpoints. For same-container MP4/MOV multi-range
+copies, `mp4::Writer` takes compatible audio/video tracks after matching
+both indexes. Other track layouts, video-only and conversion cases retain
+the previous packet copier.
+
+See Abner `docs/EXPORT-BENCH.md` for the two-range 1.09 GiB synthetic
+workload, reproduction, SSD variability and peak RSS. One paired Tower
+trial measured 184.629 to 95.867 seconds for MKV and 73.267 to 62.643
+seconds for MP4. Repeat on real footage and measure physical writes
+separately. Test reserve exhaustion, mixed movie packets and remaining
+conversion layouts before extending the route.
+
 Inventory gaps in the existing writers against Abner's packet requirements.
 Accept copied and newly encoded packets with exact timestamps, codec configuration,
 track metadata, chapters and progress. Abner owns interval selection, smart

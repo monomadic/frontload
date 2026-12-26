@@ -54,4 +54,6 @@
 - [ ] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
   - [x] Integrate the single-range MP4/MOV hard trim in Abner and compare packet payloads.
   - [x] Check edited and deleted MP4/MOV chapters, packet hashes and Switchblade seeks on disposable Tower files.
+  - [x] Adopt Matroska streaming and multi-range movie writing in Abner for compatible layouts. Verify live playback, checkpoint recovery, selected packet hashes and large SSD/SMB copies (Abner aa8f2eb).
+  - [ ] Verify reserve exhaustion, physical write volume, further track layouts and mixed encoded/copied movie packets.
 - [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.
