@@ -45,12 +45,12 @@
 - [x] F2. Profile probe and first-tile latency, sample child I/O and measure server disk reads with verified cold files (Abner c975b46, Switchblade 08f3290).
 - [x] F2. Evaluate coalescing on large DJI movie headers, repeat first-frame and seek tails and decide defaults per client.
 - [x] F3. Test combined metadata edits against Abner pipeline documents, targeted tags, rotation, chapters, reserve exhaustion and interrupted replacement. Close any gaps.
-- [ ] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
+- [x] F4. Implement reversible crop, trim and rotation planning, original-bound reads and copy or replacement transactions. Verify packet preservation and player compatibility.
   - [x] First Abner integration for a single Matroska ordered trim. Withdrawn: Matroska takes no soft trim, only a hard one.
   - [x] Say which files take a soft trim (`trim::soft_refusal`), and carry chapters with one in MP4/MOV.
   - [x] Add MP4/MOV presentation timing, aperture and matrix edits, Matroska PixelCrop and Abner rotation copies. Verify packet identity, expandable bounds and player behavior on real files.
   - [x] Preview write costs and verify local disk-full, interrupted publication and collision-safe recovery in Abner.
-  - [ ] Expand chapter, timing, player and geometry support. See MIGRATION.md for mpv crop limitations.
+  - [x] Extend chapter, timing and geometry support (032b841). See MIGRATION.md for the FFmpeg and mpv results and remaining format limits.
 - [x] F5. Extend streaming writers for mixed packets, reserve sizing, progress, cancellation and recovery. Verify front layout, conversion fidelity and large-file write costs.
   - [x] Integrate the single-range MP4/MOV hard trim in Abner and compare packet payloads.
   - [x] Check edited and deleted MP4/MOV chapters, packet hashes and Switchblade seeks on disposable Tower files.

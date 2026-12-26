@@ -1,16 +1,15 @@
 # Moving Switchblade and Abner to Frontload
 
-Frontload will own container inspection, indexes, metadata transactions, layout,
-muxing and preservation checks for MKV, WebM, MP4 and MOV. Start with Switchblade
-reads and Abner metadata writes. Keep FilmCraft decoding, encoding and VideoToolbox
-working throughout. Shared playback demuxing is a separate decision at the end.
+**F1–F6 complete for the supported formats.** Both clients pin Frontload
+`032b841`. Switchblade uses the bounded movie reader on eligible thumbnail
+cache misses. Abner keeps indexed movie inspection by default and uses
+Frontload for supported metadata saves and streaming exports. FilmCraft
+continues to handle production playback and codecs in both applications.
+The F6 trial found no consistent seek benefit from a second index.
 
-Track library work in [Frontload](TASKS.md) and integration work in
-[Switchblade](https://github.com/monomadic/switchblade/blob/master/TASKS.md)
-and [Abner](https://github.com/monomadic/abner/blob/main/TASKS.md).
-The IDs below identify stages across all three queues. This is a proposal.
-The existing fastmkv re-export, probe, edit, copy, repair and verification
-functions are starting points. Application parity remains to be measured.
+See the [Frontload checklist](TASKS.md), [Switchblade tasks](https://github.com/monomadic/switchblade/blob/master/TASKS.md)
+and [Abner history](https://github.com/monomadic/abner/blob/main/HISTORY.md).
+The stage notes below include earlier experiments and superseded pins.
 
 ## Rollout
 
@@ -217,7 +216,7 @@ edits use that origin. The movie marker and per-track values allow an editor
 to restore original timing in memory. Reset removes those markers.
 Abner saves an upright fixed crop using clean aperture or Matroska PixelCrop
 and updates display geometry. Rotation uses a track matrix or rectangular
-ProjectionPoseRoll. Abner offers rotation as a new sibling only.
+ProjectionPoseRoll. The Abner menu saves rotation as a new sibling.
 
 Tests with 160×90, 10 fps H.264 and audio covered repeated edits and
 restoration, original frame times and per-packet hashes and timestamps.
@@ -227,7 +226,7 @@ counterclockwise transpose in all three formats. mpv image output honored
 rotation but produced 160×90 for MP4/MOV crops and 126×64 for MKV.
 Use rendered export for consistent visible bounds.
 
-**F4 reliability.** Both applications pin main at `11c3ebd`, including
+**F4 reliability.** Both applications previously pinned `11c3ebd`, including
 the trim work through `993f21d` and the SMB recovery fix from `77ee78a`.
 Switchblade recovers before rating writes. Its earlier Tower rating and
 interrupted Matroska recovery tests remain the network evidence.
@@ -238,8 +237,30 @@ image returned ENOSPC for sibling Save and both source replacement modes.
 Source hashes survived all three. Two-step publication restores the original
 after an install failure. After process exit between moves, `abner recover-save`
 takes the held original and refuses a collision. These are local filesystem
-checks. They do not simulate power loss or an SMB disconnect. Broader player,
-chapter, timing and geometry coverage remains open.
+checks. They do not simulate power loss or an SMB disconnect.
+
+**F4 compatibility closeout, 032b841.** Version-zero and version-one
+movie headers and edit lists retain their field widths. The reversible
+markers still bound durations to 32 bits and media starts to signed
+32 bits. A leading empty edit preserves a delayed track, even after
+trimming across the delay and resetting. Both Nero chapter list versions
+are covered. Movie crops preserve pixel aspect and update matching
+QuickTime clean apertures while retaining production and encoded sizes.
+Quarter turns accept zero translation or the translation that moves the
+rotated picture into positive coordinates. Ambiguous transforms, stale
+markers, arbitrary sequences of edits and unsupported apertures are refused.
+Abner adds confirmed CLI replacement via
+`abner rotate-in-place FILE DEGREES --confirm`.
+
+With 4:3 pixel aspect, 160×90 H.264 and delayed AAC, both MOV and MP4
+matched FFmpeg's decoded SHA-256 for a 120×64 crop at (10, 6), also
+after trimming to 0.2–3.0 seconds. ffprobe reported the audio start moving
+from 0.478667 to 0.278667 seconds. mpv image output showed the full
+213×90 image. Abner warns before saving a crop. Render for player-independent
+bounds. Rotation and reset on SSD copies of ProRes MOV, HEVC MP4 and AVC
+MP4 preserved all packet hashes across the five tracks reported by the
+verifier. The wide-header and translated-matrix tests use constructed
+fixtures. These results do not establish compatibility with every player.
 
 ### F5 — Streaming exports
 
