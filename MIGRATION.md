@@ -279,9 +279,23 @@ the previous packet copier.
 See Abner `docs/EXPORT-BENCH.md` for the two-range 1.09 GiB synthetic
 workload, reproduction, SSD variability and peak RSS. One paired Tower
 trial measured 184.629 to 95.867 seconds for MKV and 73.267 to 62.643
-seconds for MP4. Repeat on real footage and measure physical writes
-separately. Test reserve exhaustion, mixed movie packets and remaining
-conversion layouts before extending the route.
+seconds for MP4. Repeat on real footage before drawing general speed conclusions.
+
+**Mixed packets and conversions (Abner c8699a0).** Smart repair carries
+the encoder's updated AVC or HEVC configuration into Frontload. Resumed
+renders can write previously completed packets and new frames through
+the same writer. Eighteen AVC/AAC cases cover all MP4, MOV and MKV
+source and destination pairs with audio first, both keeping audio and
+selecting video only. A separate MKV to MOV check covers asymmetric crop,
+rotation and colour. Subtitle-bearing movie renders and unsupported
+track layouts retain their prior writers.
+
+The MP4 overflow test checked every sample after the media moved. Abner
+now recovers Matroska reserve overflow with a verified copy beside the
+working file. A direct video-only MKV trial reduced physical writes from
+443.56 to 221.67 MiB on SSD and 434.01 to 217.21 MiB on Tower. MOV
+conversion stayed within 1 MiB of the previous writer on both volumes.
+See Abner docs/EXPORT-BENCH.md for device counter scope and packet checks.
 
 Inventory gaps in the existing writers against Abner's packet requirements.
 Accept copied and newly encoded packets with exact timestamps, codec configuration,
