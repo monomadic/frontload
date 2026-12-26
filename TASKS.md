@@ -57,7 +57,7 @@
   - [x] Adopt Matroska streaming and multi-range movie writing in Abner for compatible layouts. Verify live playback, checkpoint recovery, selected packet hashes and large SSD/SMB copies (Abner aa8f2eb).
   - [x] Verify both reserve overflows, mixed encoded/copied movies, video-only exports, 18 conversion cases and SSD/Tower device writes (Abner c8699a0).
   - [x] Cover subtitle-bearing movie renders, remaining audio and auxiliary tracks, and post-export pipeline stamp layout on large real files.
-- [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.
+- [x] F6. Trial shared demuxing against both playback baselines. Retain FilmCraft production playback (MIGRATION.md).
   - [x] Compare MP4/MOV indexes, selected packets and Abner display times on VFR, Main 10 and real movies.
   - [x] Compare Abner decoded seeks, VFR stepping, Main 10 precision and AAC timing using FilmCraft's sample interface.
-  - [ ] Test cancellation, concurrent playback, cache reuse and cold/warm latency. Verify Switchblade decoder parity and hover behaviour separately.
+  - [x] Test cancellation, concurrent playback, cache reuse and cold/warm latency. Verify Switchblade decoder parity and hover behaviour separately.

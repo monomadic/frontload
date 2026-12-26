@@ -329,7 +329,7 @@ remain distinct user actions. Measure Switchblade's first seek on Abner outputs.
 
 ### F6 — Decide whether to share playback demuxing
 
-**Started in Abner, test only.** The movie_trial reader takes the same
+**Initial Abner prototype, test only.** The movie_trial reader takes the same
 checked file handle as FilmCraft. It compares all sample offsets, sizes,
 presentation times, decode clocks, durations and sync tables, then compares
 target packets and sync predecessors at selected timestamps. It also checks
@@ -352,11 +352,29 @@ Two VFR fixtures matched sequential playback on 508 requests. All 60
 HEVC Main 10 pictures also matched FFmpeg at native precision. A delayed
 AAC tone crossed the threshold four samples after a one-second flash at
 48 kHz. Sampled ProRes, HEVC and AVC seeks matched. See Abner
-`docs/MOVIE-DECODE.md` for inputs and limits. Keep production readers
-unchanged pending cancellation, concurrent playback, cache and latency
-measurements.
+`docs/MOVIE-DECODE.md` for inputs and limits. The adapter remains test-only.
 
-Compare a FilmCraft packet-source adapter with sharing frontload-containers readers
+**Decision after the playback trials.** Keep both production players on
+FilmCraft. The Frontload adapters passed the tested playback comparisons,
+but they duplicate sample-description and timing logic. Switchblade also
+needs the existing metadata open. Revisit adoption below FilmCraft when
+one index can supply the metadata and packet paths on both revisions.
+Earlier Frontload inspection, editing and export paths remain in place.
+
+Abner cancelled before reading and during the fourth packet, resumed on
+the correct frame and matched 360 pictures across three concurrent lanes.
+Every repeated seek reused its decoded allocation. On three SSD movies,
+144 matched pairs each, median paired cold differences were +0.076 ms
+(ProRes), +0.193 ms (HEVC) and +0.221 ms (AVC). These are fresh decoder
+requests with the file already open. See Abner docs/MOVIE-DECODE.md.
+
+Switchblade matched static grabs, abort and retry, the first hover frame
+and live queue pixels after superseded seeks. Its median paired cold
+thumbnail differences ranged from −0.236 to +0.083 ms after open.
+See Switchblade benchmarks/frontload-f2.md. Neither trial establishes
+an end-to-end ingest improvement or a cold physical disk result.
+
+**Original decision criteria.** Compare a FilmCraft packet-source adapter with sharing frontload-containers readers
 underneath both libraries. Document fork differences, including Abner's frame
 timing and Main 10 needs. Prototype one reader first. Retain app scheduling,
 caches, seeking policy and Switchblade thumbnail workers. Keep existing readers
