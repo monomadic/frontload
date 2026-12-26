@@ -338,14 +338,23 @@ and HEVC Main 10 fixtures passed. Real HEVC with AAC, video-only HEVC and
 ProRes with AAC matched 16,323, 27,059 and 1,774 display times respectively.
 Run Abner's ignored real_movie_reader with ABNER_F6_REAL set to a movie.
 
-Prefer a trial below FilmCraft's MP4 decoder. Its open_reader currently
-builds a concrete movie index. Sharing that reader would keep codec setup,
-reference decoding and seeking in FilmCraft. A separate packet adapter would
-need a decoder input boundary plus explicit handling of edits, codec changes
-and preroll. Abner's 85543e2 exposes video_times for frame stepping while
-Switchblade's 2612079 lacks that API. Preserve Abner's Main 10 decode path.
-The packet trial does not establish decoded precision, synchronized playback
-or performance. Leave both production players unchanged until those pass.
+**Decoded comparisons in Abner.** Both FilmCraft revisions expose
+`VideoSamples` and `GopCache`. The Abner test adapter feeds Frontload's
+index, codec configuration and packet bytes to those interfaces and uses
+`PacketDecoder` for AAC. This avoids a FilmCraft fork change. A shared
+reader inside FilmCraft could also keep its container-specific handling
+of colour, apertures, clock rebasing and preroll in one place. Retain
+the adapter for comparisons while evaluating that tradeoff. Abner's
+85543e2 exposes video_times for frame stepping. Switchblade's 2612079
+lacks that API and needs separate playback checks.
+
+Two VFR fixtures matched sequential playback on 508 requests. All 60
+HEVC Main 10 pictures also matched FFmpeg at native precision. A delayed
+AAC tone crossed the threshold four samples after a one-second flash at
+48 kHz. Sampled ProRes, HEVC and AVC seeks matched. See Abner
+`docs/MOVIE-DECODE.md` for inputs and limits. Keep production readers
+unchanged pending cancellation, concurrent playback, cache and latency
+measurements.
 
 Compare a FilmCraft packet-source adapter with sharing frontload-containers readers
 underneath both libraries. Document fork differences, including Abner's frame

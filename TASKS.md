@@ -59,4 +59,5 @@
   - [x] Cover subtitle-bearing movie renders, remaining audio and auxiliary tracks, and post-export pipeline stamp layout on large real files.
 - [ ] F6. Prototype shared demuxing with FilmCraft and record a go/no-go decision against both apps' playback baselines.
   - [x] Compare MP4/MOV indexes, selected packets and Abner display times on VFR, Main 10 and real movies.
-  - [ ] Compare decoded seeks, precision, A/V sync, cancellation, concurrency, cache reuse and cold/warm latency in both apps.
+  - [x] Compare Abner decoded seeks, VFR stepping, Main 10 precision and AAC timing using FilmCraft's sample interface.
+  - [ ] Test cancellation, concurrent playback, cache reuse and cold/warm latency. Verify Switchblade decoder parity and hover behaviour separately.
