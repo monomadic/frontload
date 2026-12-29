@@ -89,7 +89,9 @@ Record the tested revision and evidence for each stage. Keep raw tag callers com
 - [ ] **M1.** Reproduce conflicting MKV and XMP titles. Share generated fixture inputs and expected raw and logical values with Tagform.
 - [ ] **M2.** Add `frontload::metadata` with the Tagform field profile, value shapes, aliases, precedence, normalisation, write destinations and conflict tests.
 - [ ] **M3.** Read complete, identity-bound snapshots. Cover trailing MKV tags, segment titles, MP4 namespaces, custom keys and optional XMP property reads with explicit failures.
+- [ ] **M3.** Diff stored metadata byte for byte. Preserve unknowns, scope and duplicate order. Test relocation, incomplete reads and equal decoded values with different bytes. Optional annotations must leave the diff unchanged.
 - [ ] **M4.** Expose a non-mutating preview with costs and layout choices. Plan MKV title cleanup, case folding and XMP synchronisation. Block pending journals and active progressive files.
+- [ ] **M5.** Diff the original against the staged repair, clone selected raw records where compatible and diff again before publication. Reproduce the salvage loss of file and track tags.
 - [ ] **M5.** Apply and verify each file in one transaction. Test staged XMP edits, stale sources, recovery, filesystem attributes, packet preservation and insufficient space.
 - [ ] **M6.** Share selective cloning and conversion metadata mapping. Test device-key exclusions, field ownership, XMP-only fields, loss reporting and idempotence.
 - [ ] **M7.** Run the shared corpus and affected crate suites, document the public API and remaining limits, and record the Frontload revision adopted by Tagform.

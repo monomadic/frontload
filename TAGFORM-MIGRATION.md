@@ -48,8 +48,11 @@ out of the library. The following operations describe the intended contract.
 3. `apply` validates the confirmed preview against the source under the writer
    lock. Return a fresh snapshot or a structured failure. A changed file,
    changed write method or changed loss report requires review.
-4. `clone` and conversion mapping derive edits and any loss report from a
-   snapshot. They share the same field rules and verification as manual edits.
+4. `diff` compares the exact bytes of stored metadata records. Each difference
+   can carry an optional annotation when a decoder recognises the record.
+5. Raw cloning restores selected records from the source where the destination
+   can represent them exactly. Tagform's existing field-based `clone` and
+   conversion mapping still use the field rules for intentional translations.
 
 ## M1 — Establish the baseline
 
@@ -80,7 +83,7 @@ the distinction between Tagform's 0–5 rating and Switchblade's QuickTime
 rescale or overwrite a different rating key. Reject conflicting manual
 Actors and Artist edits before confirmation. Require schema and JSON parity.
 
-## M3 — Read complete snapshots
+## M3 — Read complete snapshots and diff metadata bytes
 
 Read MP4/MOV metadata through Frontload, including both metadata box locations,
 iTunes and user-data aliases, typed values, duplicate keys and unknown atoms.
@@ -98,6 +101,24 @@ location block and preserved filename through Tagform's MKV names.
 Compare old and new snapshots on identical inputs, including per-field
 sources and disagreements. Switch Tagform reads once they match. Keep the
 old reader available to tests while migrating writes.
+
+### One comparison, optional annotations
+
+Compare metadata records byte for byte, including their encoded headers and
+payloads. Match by container path, scope and occurrence. Include the actual
+`mdta` key entry with its indexed `ilst` item, the complete XMP packet, MKV
+`Info/Title`, tag targets, nested values, binary data and unknown records.
+Retain duplicates and their order within each metadata collection. Moving
+an intact collection during faststart changes its file offset only. Ignore
+absolute offsets, media payloads, seek indexes and unrelated padding.
+
+Report additions, removals and changes with both sides' byte ranges where
+present. Provide the original bytes for inspection and restoration. If a
+field is known, attach its name and decoded values to the same result.
+Annotations never participate in matching, equality or filtering. Two
+encodings of the same displayed rating still differ. Test that the exact
+same differences appear with decoders enabled, disabled or failing. Mark
+incomplete byte coverage explicitly so it can never yield a clean comparison.
 
 ## M4 — Plan edits without touching the file
 
@@ -121,6 +142,19 @@ the requested layout, select the existing safe route at preview time.
 Compare plans in tests without executing a second writer.
 
 ## M5 — Publish and verify one file at a time
+
+Use the M3 diff between the original and the staged repair before publishing.
+If it is clean, continue with the existing container and packet checks.
+Otherwise, show the differences and allow selected source records to be
+cloned into the staged copy. Validate references and destination compatibility
+before copying. Report anything that cannot be restored exactly. Re-run the
+same diff and surface remaining changes for review, including intentional
+repairs to technical tags. Never blindly restore a stale duration.
+
+Reproduce the damaged MKV with readable tags after a broken element. Check
+that restoring every visible Tagform field still exposes the missing file
+`ENCODER` and track `DURATION` records. Verify that a complete raw restoration
+leaves an empty diff and a repeat produces no edits.
 
 Enable Matroska first, then MP4/MOV atom edits, then combined atom and XMP
 edits. Recheck identity from open through confirmation and publication.
