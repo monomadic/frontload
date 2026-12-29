@@ -1,6 +1,6 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M2 complete · M3 underway.** Frontload owns the mapping between logical fields
+**M1–M3 complete.** Frontload owns the mapping between logical fields
 and stored metadata. Tagform uses that mapping for the form, JSON output,
 `clone` and the metadata part of `convert`. Each file gets one write plan and
 one owner responsible for publishing it.
@@ -117,8 +117,7 @@ conversion refusal and conflict tests passed using the original readers.
 **Read-only comparison available.** [The byte diff](crates/frontload/src/metadata/diff.rs)
 reports the missing file and track tags even after the field clone. The
 damaged source also yields a partial-coverage warning, so it cannot pass as
-identical. Replacing the client readers and implementing raw restoration
-remain separate tasks.
+identical. Restoring exact records is part of M5.
 
 Read MP4/MOV metadata through Frontload, including both metadata box locations,
 iTunes and user-data aliases, typed values, duplicate keys and unknown atoms.
@@ -154,6 +153,23 @@ Annotations never participate in matching, equality or filtering. Two
 encodings of the same displayed rating still differ. Test that the exact
 same differences appear with decoders enabled, disabled or failing. Mark
 incomplete byte coverage explicitly so it can never yield a clean comparison.
+
+### M3 results
+
+Frontload `6d5282b` and Tagform `60192db` passed the M1 replay. Schema,
+single and mixed JSON, clone previews and conversion refusal matched. The
+three original offscreen PNGs were byte-identical. The new damaged-file
+capture showed recovered fields and the reason for read-only access. Both
+clone and dry run refused the partial target without changing its bytes.
+
+[Snapshot::read](crates/frontload/src/metadata/snapshot.rs) binds typed tags
+and form rows to one file revision. `source.records(path)` checks the revision
+again when retrieving original bytes. The MP4/MOV client supplies ExifTool
+for XMP and falls back to ffprobe for header dates, non-text values, duplicate
+keys and uncommon mappings. Each write still gets independent verification.
+The original readers remain in differential tests covering all 25 fields
+and their disputes on five generated inputs. The library tests also cover
+trailing tags absent from the MKV index and a file changed during the probe.
 
 ## M4 — Plan edits without touching the file
 
