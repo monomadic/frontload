@@ -8,6 +8,17 @@ use std::process::Command;
 use fastmkv::ebml;
 use frontload::repair::{self, Class, Kind, Options};
 
+// A readable prefix can prove what was carried, never what was missing.
+fn accept_partial(src: &Path, out: &Path) -> repair::Repaired {
+    let opts = Options { salvage: true };
+    let review = repair::stage(src, out, opts).unwrap();
+    assert!(review.metadata().differences.is_empty());
+    assert!(review.metadata().incomplete[0].is_some());
+    assert!(review.metadata().incomplete[1].is_none());
+    assert!(!out.exists());
+    review.publish_reviewed().unwrap()
+}
+
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("frontload-repair-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -101,7 +112,7 @@ fn a_file_cut_short_keeps_its_complete_blocks_only_when_salvage_is_asked_for() {
     let out = temp("cut-fixed.mkv");
     assert!(matches!(repair::repair(&cut, &out, Options::default()), Err(repair::Error::NotRepaired(_))));
     assert!(!out.exists());
-    let done = repair::repair(&cut, &out, Options { salvage: true }).unwrap();
+    let done = accept_partial(&cut, &out);
     let kept = packets(&out);
     assert_eq!(kept.len() as u64, done.blocks_kept);
     assert!(kept.len() > all.len() / 2 && kept.len() < all.len());
@@ -121,7 +132,7 @@ fn damage_in_the_middle_is_skipped_to_the_next_good_cluster() {
     let found = repair::diagnose(&bad).unwrap();
     assert!(found.iter().any(|p| matches!(p.kind, Kind::Damaged { .. } | Kind::DamagedCluster { .. })), "{found:?}");
     let out = temp("damaged-fixed.mkv");
-    repair::repair(&bad, &out, Options { salvage: true }).unwrap();
+    accept_partial(&bad, &out);
     let kept = packets(&out);
     // What is lost is near the damage: everything after the next good cluster is there.
     assert!(kept.len() + 60 > all.len() && kept.len() < all.len(), "{} of {}", kept.len(), all.len());
@@ -171,7 +182,7 @@ fn mp4(name: &str, args: &[&str]) -> Option<PathBuf> {
 fn repaired(src: &Path, salvage: bool) -> (PathBuf, repair::Repaired) {
     let out = src.with_file_name(format!("fixed-{}", src.file_name().unwrap().to_string_lossy()));
     let _ = std::fs::remove_file(&out);
-    let done = repair::repair(src, &out, Options { salvage }).unwrap();
+    let done = if salvage { accept_partial(src, &out) } else { repair::repair(src, &out, Options::default()).unwrap() };
     assert!(repair::diagnose(&out).unwrap().is_empty(), "{:?}", repair::diagnose(&out));
     (out, done)
 }

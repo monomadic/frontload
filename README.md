@@ -90,8 +90,21 @@ damaged stretches, clusters whose checksum fails) keep every complete block and 
 when asked. For MP4 and MOV the safe fixes are an index at the end or in fragments, a duration of 0,
 and HEVC tagged `hev1` when `hvc1` would do; a file cut short after its `moov` keeps the samples
 that are there, and bytes after the last box are left out. The repaired file is written in the
-policy layout and its packets checked. Every write recovers first, and `check` reports a journal
-left behind.
+policy layout and its packets checked. A pending journal requires recovery before a new review.
+
+`repair::repair` publishes only when the byte comparison of stored metadata is complete
+and equal. Otherwise `Error::Metadata` carries the report and leaves the destination absent.
+Use `repair::stage(src, dst, options)?` to keep the checked copy private during review.
+Inspect `review.metadata()` and call `review.restore(&["Segment/Tags[0]/Tag[0]".into()])?`
+for a Matroska group, or `review.restore(&[])?` for all differing source groups.
+Inspect the refreshed report. Use `review.publish()?` for a complete match.
+Only `review.publish_reviewed()?` accepts remaining differences or incomplete coverage.
+Dropping the review discards the copy. Publication needs hard-link support on the output volume.
+
+For an existing Matroska copy, `metadata::restore_matroska` uses the same checks.
+Targets and all child tags travel together. Missing track UIDs, uncertain durations,
+unsupported targets and changes outside the selection block the replacement.
+Movie repairs support review. Raw group restoration currently supports Matroska only.
 
 `frontload::convert` converts between Matroska and MP4/MOV without re-encoding. Every video and
 audio packet keeps its bytes, and the conversion checks that before it keeps the new file.

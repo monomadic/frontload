@@ -47,6 +47,46 @@ pub struct Annotation {
 }
 
 impl Record {
+    // A full table replacement may also drop unused keys. Compare every
+    // unedited entry in order, including namespaces and duplicates.
+    pub(super) fn untouched_keys(&self, edits: &[(String, String)]) -> Result<Vec<Arc<[u8]>>> {
+        let (kind, hl, _) = boxes::header(&self.data.bytes, self.data.bytes.len() as u64)?;
+        let table = Bx { kind, hl, raw: self.data.bytes.to_vec(), open: None };
+        Ok(key_entries(&table, 0)?
+            .into_iter()
+            .filter(|k| &k.bytes[4..8] != b"mdta" || !edits.iter().any(|(key, _)| k.bytes[8..].eq_ignore_ascii_case(key.as_bytes())))
+            .map(|k| k.bytes)
+            .collect())
+    }
+
+    pub(super) fn is_xmp(&self) -> bool {
+        matches!(self.encoding, Encoding::Xmp)
+    }
+    pub(super) fn is_indexed_item(&self) -> bool {
+        matches!(self.encoding, Encoding::Item) && self.context.is_some()
+    }
+
+    pub(super) fn global_targets(&self) -> bool {
+        let data = if matches!(self.encoding, Encoding::Opaque) {
+            &self.data
+        } else if let Some(t) = &self.context {
+            t
+        } else {
+            return true;
+        };
+        let Ok(h) = ebml::header(&data.bytes, 0) else {
+            return false;
+        };
+        h.id == ebml::TARGETS
+            && ebml::children(&data.bytes[h.width() as usize..], 0).is_ok_and(|kids| {
+                kids.iter().all(|c| match c.id {
+                    ebml::TARGET_TYPE_VALUE => ebml::read_uint(c.data) == Some(50),
+                    ebml::TARGET_TYPE | ebml::CRC32 | ebml::VOID => true,
+                    _ => ebml::read_uint(c.data) == Some(0),
+                })
+            })
+    }
+
     fn same_bytes(&self, other: &Self) -> bool {
         self.position == other.position
             && self.data.bytes == other.data.bytes
@@ -148,7 +188,7 @@ impl Inventory {
         let mut file = File::open(path)?;
         let mut inv = Self::default();
         if crate::probe::sniff(&mut file).map_err(malformed)? {
-            inv.matroska(&mut file)?;
+            inv.matroska(path, &mut file)?;
         } else {
             inv.movie(&mut file)?;
         }
@@ -169,14 +209,20 @@ impl Inventory {
         Ok(())
     }
 
-    fn matroska(&mut self, file: &mut File) -> Result<()> {
+    fn matroska(&mut self, path: &Path, file: &mut File) -> Result<()> {
         let elements = match scan::survey(file) {
             Ok(s) => s.elements,
             Err(fastmkv::Error::Refused(reason)) => {
                 // Even a broken tail can have a working SeekHead. Never
                 // infer the absence of metadata from this partial walk.
-                self.incomplete = Some(format!("Matroska survey refused: {reason:?}"));
-                scan::locate(file).map_err(malformed)?.elements
+                if reason.kind == fastmkv::Kind::UnknownSize
+                    && let Some(elements) = crate::repair::streamed_elements(path).map_err(malformed)?
+                {
+                    elements
+                } else {
+                    self.incomplete = Some(format!("Matroska survey refused: {reason:?}"));
+                    scan::locate(file).map_err(malformed)?.elements
+                }
             }
             Err(e) => return Err(malformed(e)),
         };
@@ -233,7 +279,8 @@ impl Inventory {
 
     fn movie(&mut self, file: &mut File) -> Result<()> {
         let mut counts = BTreeMap::new();
-        let tops = boxes::top_level(file)?;
+        let (tops, failure) = boxes::readable_prefix(file)?;
+        self.incomplete = failure.map(|e| e.to_string());
         if !tops.iter().any(|t| &t.kind == b"moov") {
             return Err(malformed("missing movie box"));
         }

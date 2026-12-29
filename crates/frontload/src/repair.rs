@@ -114,6 +114,8 @@ pub enum Error {
     Unsupported(crate::Cause),
     /// The file has problems [`repair`] was not allowed to fix, or that cannot be fixed.
     NotRepaired(Vec<Problem>),
+    /// Review the staged copy with [stage] before accepting these changes.
+    Metadata(crate::metadata::Diff),
     /// The repaired copy failed its checks. Nothing was left at `out`.
     Copy(crate::Cause),
 }
@@ -123,6 +125,16 @@ impl std::fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "{e}"),
             Error::Unsupported(s) | Error::Copy(s) => write!(f, "{s}"),
+            Error::Metadata(report) => {
+                write!(f, "repair needs metadata review")?;
+                for reason in report.incomplete.iter().flatten() {
+                    write!(f, "\n  incomplete: {reason}")?;
+                }
+                for d in &report.differences {
+                    write!(f, "\n  {}", d.path)?;
+                }
+                Ok(())
+            }
             Error::NotRepaired(p) => write!(f, "not repaired: {p:?}"),
         }
     }
@@ -199,6 +211,89 @@ pub fn diagnose_with_progress(path: &Path, mut observe: impl FnMut(Check, &[Prob
 /// salvage fixes when `opts` allows them. A file with nothing wrong is still copied, in the
 /// policy layout.
 pub fn repair(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
+    stage(path, out, opts)?.publish()
+}
+
+/// A checked repair kept private until its current metadata report is accepted.
+/// Dropping this value discards all work. The original is always read-only.
+pub struct StagedRepair {
+    source: std::path::PathBuf,
+    target: std::path::PathBuf,
+    original: crate::edit::Identity,
+    copy: crate::edit::Identity,
+    temp: crate::inplace::Stage,
+    report: crate::metadata::Diff,
+    done: Repaired,
+}
+
+fn revision(path: &Path) -> Result<crate::edit::Identity> {
+    crate::edit::require_clean(path).map_err(|e| Error::Copy(e.into()))?;
+    crate::edit::identity(path).map_err(|e| Error::Copy(e.into()))
+}
+
+/// Perform the same repair and checks as [repair], stopping before publication.
+pub fn stage(path: &Path, out: &Path, opts: Options) -> Result<StagedRepair> {
+    if out.try_exists()? {
+        return Err(Error::Unsupported(format!("{} exists", out.display()).into()));
+    }
+    let original = revision(path)?;
+    let temp = crate::inplace::Stage::beside(out)?;
+    let done = build(path, &temp.path, opts)?;
+    let copy = revision(&temp.path)?;
+    let report = crate::metadata::diff(path, &temp.path).map_err(|e| Error::Copy(e.into()))?;
+    let review = StagedRepair { source: path.into(), target: out.into(), original, copy, temp, report, done };
+    review.check()?;
+    Ok(review)
+}
+
+impl StagedRepair {
+    pub fn metadata(&self) -> &crate::metadata::Diff {
+        &self.report
+    }
+
+    pub fn result(&self) -> &Repaired {
+        &self.done
+    }
+
+    fn check(&self) -> Result<()> {
+        if revision(&self.source)? != self.original || revision(&self.temp.path)? != self.copy {
+            return Err(Error::Copy("file changed during repair review".into()));
+        }
+        Ok(())
+    }
+
+    /// Restore selected Matroska groups from the original and refresh the
+    /// report. A failed restore never authorizes a different staged revision.
+    pub fn restore(&mut self, groups: &[String]) -> Result<bool> {
+        self.check()?;
+        let result = crate::metadata::restore_matroska(&self.source, &self.temp.path, groups).map_err(Error::Copy)?;
+        self.report = result.remaining;
+        self.copy = revision(&self.temp.path)?;
+        self.check()?;
+        Ok(result.changed)
+    }
+
+    pub fn publish(self) -> Result<Repaired> {
+        if !self.report.identical() {
+            return Err(Error::Metadata(self.report));
+        }
+        self.publish_reviewed()
+    }
+
+    /// Explicitly accept all remaining differences and gaps in coverage.
+    /// Linking publishes without overwriting a destination created meanwhile.
+    pub fn publish_reviewed(self) -> Result<Repaired> {
+        self.check()?;
+        crate::inplace::validate_container(&self.temp.path)?;
+        File::open(&self.temp.path)?.sync_all()?;
+        self.check()?;
+        std::fs::hard_link(&self.temp.path, &self.target)?;
+        crate::inplace::sync_dir(&self.target)?;
+        Ok(self.done)
+    }
+}
+
+fn build(path: &Path, out: &Path, opts: Options) -> Result<Repaired> {
     if !is_matroska(path)? {
         return repair_mp4(path, out, opts);
     }
@@ -285,6 +380,25 @@ fn resync(f: &mut File, from: u64, limit: u64) -> std::io::Result<Option<u64>> {
         at += WINDOW;
     }
     Ok(None)
+}
+
+// Unknown-sized live clusters can still have a complete level-one walk.
+// Never promote a salvage scan to evidence that metadata is absent.
+pub(crate) fn streamed_elements(path: &Path) -> Result<Option<Vec<fastmkv::scan::Element>>> {
+    let scan = read_mkv(path, &mut |_, _| Ok(()))?;
+    if scan.problems.iter().any(|p| p.class != Class::Safe) {
+        return Ok(None);
+    }
+    let mut file = File::open(path)?;
+    let mut elements = vec![];
+    for (id, offset, len) in scan.elements {
+        if matches!(id, ebml::INFO | ebml::TAGS) {
+            let bytes = read_upto(&mut file, offset, len.min(12))?;
+            let h = ebml::header(&bytes, offset).map_err(|e| Error::Copy(e.into()))?;
+            elements.push(fastmkv::scan::Element { id, offset, id_len: h.id_len, size_len: h.size_len, size: len - h.width() });
+        }
+    }
+    Ok(Some(elements))
 }
 
 fn read_mkv(path: &Path, observe: &mut Observer<'_>) -> Result<Scan> {

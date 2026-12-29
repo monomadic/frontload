@@ -92,7 +92,7 @@ Record the tested revision and evidence for each stage. Keep raw tag callers com
 - [x] **M3.** Diff stored metadata byte for byte. Preserve unknowns, scope and duplicate order. Test relocation, incomplete reads and equal decoded values with different bytes. Optional annotations must leave the diff unchanged.
 - [x] **M4.** Expose read-only cost previews, protect journals and progressive recovery space, and preview MKV titles, key spelling and placement.
 - [x] **M4.** Plan MP4/MOV routes, reject ambiguous boxes, and verify XMP synchronisation and exact coordinates with both layout preferences.
-- [ ] **M5.** Diff the original against the staged repair, clone selected raw records where compatible and diff again before publication. Reproduce the salvage loss of file and track tags.
-- [ ] **M5.** Apply and verify each file in one transaction. Test staged XMP edits, stale sources, recovery, filesystem attributes, packet preservation and insufficient space.
+- [x] **M5.** Diff the original against the staged repair, clone selected raw records where compatible and diff again before publication. Reproduce the salvage loss of file and track tags.
+- [x] **M5.** Apply and verify each file in one transaction. Test staged XMP edits, stale sources, recovery, filesystem attributes, packet preservation and insufficient space.
 - [ ] **M6.** Share selective cloning and conversion metadata mapping. Test device-key exclusions, field ownership, XMP-only fields, loss reporting and idempotence.
 - [ ] **M7.** Run the shared corpus and affected crate suites, document the public API and remaining limits, and record the Frontload revision adopted by Tagform.

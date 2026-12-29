@@ -159,21 +159,32 @@ pub(crate) fn fits_front(tops: &[Top], at: usize, region: u64, used: u64) -> boo
 }
 
 pub(crate) fn top_level(f: &mut File) -> Result<Vec<Top>> {
+    let (tops, failure) = readable_prefix(f)?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    Ok(tops)
+}
+
+pub(crate) fn readable_prefix(f: &mut File) -> Result<(Vec<Top>, Option<Error>)> {
     let len = f.metadata()?.len();
     let mut out = Vec::new();
     let mut at = 0u64;
     while at < len {
         if len - at < 8 {
-            return malformed(format!("{} stray bytes at the end", len - at));
+            return Ok((out, Some(Error::Malformed(format!("{} stray bytes at the end", len - at).into()))));
         }
         let mut h = vec![0u8; (len - at).min(16) as usize];
         f.seek(SeekFrom::Start(at))?;
         f.read_exact(&mut h)?;
-        let (kind, _, size) = header(&h, len - at)?;
+        let (kind, _, size) = match header(&h, len - at) {
+            Ok(h) => h,
+            Err(e) => return Ok((out, Some(e))),
+        };
         out.push(Top { kind, offset: at, size });
         at += size;
     }
-    Ok(out)
+    Ok((out, None))
 }
 
 pub(crate) fn read_at(f: &mut File, at: u64, len: u64) -> Result<Vec<u8>> {

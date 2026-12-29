@@ -105,6 +105,8 @@ fn readable_tail(dir: &Path) {
     assert!(!full.atoms.contains_key("duration"));
     assert!(full.source.read_only().is_none());
 
+    let good = dir.join("complete.mkv");
+    fs::write(&good, &bytes).unwrap();
     bytes[cues.offset as usize] = 0;
     fs::write(&src, &bytes).unwrap();
 
@@ -119,13 +121,20 @@ fn readable_tail(dir: &Path) {
     let dst = dir.join("salvaged.mkv");
     assert!(matches!(repair::repair(&src, &dst, Options::default()), Err(repair::Error::NotRepaired(_))));
     assert!(!dst.exists());
-    let done = repair::repair(&src, &dst, Options { salvage: true }).unwrap();
+    let opts = Options { salvage: true };
+    assert!(matches!(repair::repair(&src, &dst, opts), Err(repair::Error::Metadata(_))));
+    assert!(!dst.exists());
+    let review = repair::stage(&src, &dst, opts).unwrap();
+    assert_eq!(review.metadata().differences.len(), 8);
+    let done = review.publish_reviewed().unwrap();
+    restore_review(dir, &src, opts);
+    restoration_checks(dir, &good, &dst);
+    reviewed_revision(dir, &src);
     assert!(done.fixed.iter().any(|p| p.class == Class::Salvage));
     assert_eq!((done.blocks_kept, done.blocks_lost), (24, 0));
     assert_eq!(fs::read(&src).unwrap(), bytes);
     assert_eq!(edit::read(&dst).unwrap().title.as_deref(), Some("Blue Bay"));
-    // Record the M1 loss on the staging copy. M5 will exercise restoration
-    // against this pair before publishing the file.
+    // Keep the explicitly accepted loss for the client replay.
     assert!(tags::read(&dst).unwrap().tags.is_empty());
     let partial = frontload::metadata::diff(&src, &src).unwrap();
     assert!(partial.differences.is_empty());
@@ -136,6 +145,68 @@ fn readable_tail(dir: &Path) {
     for key in ["QUALITY", "CUSTOM_TEST", "ENCODER", "DURATION"] {
         assert!(missing.iter().any(|name| name == key), "{missing:?}");
     }
+}
+
+fn restore_review(dir: &Path, src: &Path, opts: Options) {
+    let restored = dir.join("restored.mkv");
+    let mut review = repair::stage(src, &restored, opts).unwrap();
+    assert!(review.restore(&["Segment/Tags[0]/Tag[0]".into()]).unwrap());
+    assert_eq!(review.metadata().differences.len(), 3);
+    assert!(review.restore(&[]).unwrap());
+    assert!(review.metadata().differences.is_empty());
+    assert!(review.metadata().incomplete[0].is_some());
+    assert!(!review.restore(&[]).unwrap());
+    assert!(!restored.exists());
+    review.publish_reviewed().unwrap();
+    assert!(frontload::metadata::diff(src, &restored).unwrap().differences.is_empty());
+    assert_eq!(frontload::verify::packets(&restored).unwrap()[0].packets.len(), 24);
+}
+fn restoration_checks(dir: &Path, good: &Path, dst: &Path) {
+    use frontload::metadata::restore_matroska;
+    let copy = dir.join("copy.mkv");
+    fs::copy(dst, &copy).unwrap();
+    let before = fs::read(&copy).unwrap();
+    let stale = dir.join("stale.mkv");
+    let mut bytes = fs::read(good).unwrap();
+    let e = edit::open(good).unwrap().tags[0].element.unwrap();
+    let tags = &mut bytes[e.data_offset() as usize..e.end() as usize];
+    let pos = tags.windows(8).position(|b| b == b"00:00:01").unwrap();
+    tags[pos + 7] = b'9';
+    if tags.starts_with(&[0xbf, 0x84]) {
+        let crc = fastmkv::crc::crc32(&tags[6..]);
+        tags[2..6].copy_from_slice(&crc.to_le_bytes());
+    }
+    fs::write(&stale, bytes).unwrap();
+    let error = restore_matroska(&stale, &copy, &[]).err().unwrap().to_string();
+    assert!(error.contains("stale DURATION"), "{error}");
+    let unrelated = dir.join("different-track.mkv");
+    generate(&unrelated, &[]);
+    let error = restore_matroska(&unrelated, &copy, &[]).err().unwrap().to_string();
+    assert!(error.contains("missing track UID"), "{error}");
+    assert!(restore_matroska(good, &copy, &["bogus".into()]).is_err());
+    assert_eq!(fs::read(&copy).unwrap(), before);
+    assert!(restore_matroska(good, &copy, &[]).unwrap().remaining.identical());
+    assert!(!restore_matroska(good, &copy, &[]).unwrap().changed);
+    // A destination-only field must not disappear inside a replaced group.
+    let mut f = edit::open(&copy).unwrap();
+    f.set("DESTINATION", "keep").unwrap();
+    f.plan().unwrap().apply().unwrap();
+    assert!(restore_matroska(good, &copy, &["Segment/Tags[0]/Tag[0]".into()]).is_err());
+    assert_eq!(edit::read(&copy).unwrap().get("DESTINATION"), Some("keep"));
+}
+
+fn reviewed_revision(dir: &Path, source: &Path) {
+    let out = dir.join("review.mkv");
+    let src = dir.join("review-source.mkv");
+    fs::copy(source, &src).unwrap();
+    let review = repair::stage(&src, &out, Options { salvage: true }).unwrap();
+    fs::write(&src, b"replacement").unwrap();
+    assert!(review.publish_reviewed().is_err());
+    assert!(!out.exists());
+    let review = repair::stage(source, &out, Options { salvage: true }).unwrap();
+    fs::write(&out, b"competing writer").unwrap();
+    assert!(review.publish_reviewed().is_err());
+    assert_eq!(fs::read(out).unwrap(), b"competing writer");
 }
 
 #[test]
@@ -156,7 +227,7 @@ fn tagform_migration_fixtures() {
     if let Some(export) = export {
         let dir = Path::new(&export);
         fs::create_dir(dir).unwrap();
-        for name in ["segment.mkv", "ocean.mp4", "damaged.mkv", "salvaged.mkv"] {
+        for name in ["segment.mkv", "ocean.mp4", "damaged.mkv", "salvaged.mkv", "complete.mkv"] {
             fs::copy(tmp.path().join(name), dir.join(name)).unwrap();
         }
     }

@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 mod diff;
 mod matroska;
 mod movie;
+mod restore;
 mod snapshot;
+mod transaction;
+pub use restore::{Restoration, restore_matroska};
 pub mod tagform;
 pub use diff::{Annotation, Diff, Difference, Inventory, Record, Span, diff};
 

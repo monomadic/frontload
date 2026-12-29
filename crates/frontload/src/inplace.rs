@@ -290,8 +290,13 @@ impl Stage {
     }
 
     pub(crate) fn publish(self, target: &Path) -> io::Result<()> {
+        self.publish_checked(target, || Ok(()))
+    }
+
+    pub(crate) fn publish_checked(self, target: &Path, check: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         fs::set_permissions(&self.path, fs::metadata(target)?.permissions())?;
         File::open(&self.path)?.sync_all()?;
+        check()?;
         fs::rename(&self.path, target)?;
         sync_dir(target)
     }
@@ -453,7 +458,7 @@ pub(crate) fn begin(path: &Path) -> Result<File> {
 
 // A waiter may hold a descriptor for the old inode after clone-and-swap.
 // Retry against the live name before reading any metadata or journal.
-fn lock_current(path: &Path) -> io::Result<File> {
+pub(crate) fn lock_current(path: &Path) -> io::Result<File> {
     loop {
         let f = OpenOptions::new().read(true).write(true).open(path)?;
         f.lock()?;
