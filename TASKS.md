@@ -61,3 +61,10 @@
   - [x] Compare MP4/MOV indexes, selected packets and Abner display times on VFR, Main 10 and real movies.
   - [x] Compare Abner decoded seeks, VFR stepping, Main 10 precision and AAC timing using FilmCraft's sample interface.
   - [x] Test cancellation, concurrent playback, cache reuse and cold/warm latency. Verify Switchblade decoder parity and hover behaviour separately.
+
+## Progressive Matroska and integrity
+
+- [x] Add mkv::progressive for finite, already muxed streams. Create recovery space, retain complete Clusters, alternate BLAKE3-protected records, verify committed prefixes and seal the Segment before indexed copy. Test splits and torn records.
+- [ ] Protect active recovery space from in-place tag edits. Test interrupted initialisation, sealing and network-volume recovery.
+- [ ] Extend the frame writer for independently arriving tracks, timing checkpoints, append and in-place Cues/SeekHead finalisation.
+- [ ] Define permanent per-track BLAKE3 leaves and roots independent of mutable metadata. Test remux, edits, truncation and corruption localisation. Expose hash and verify-hash operations separately from transient transfer checkpoints.

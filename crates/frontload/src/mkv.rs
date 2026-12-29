@@ -15,6 +15,10 @@ use crate::inplace;
 #[path = "mkv_copy.rs"]
 pub mod copy;
 
+/// Progressive transfer of finite Matroska streams.
+#[path = "progressive.rs"]
+pub mod progressive;
+
 /// Edit tags, title and display rotation in place, and measure length and frame rate from the
 /// blocks, without touching the clusters: [`fastmkv`].
 pub use fastmkv as edit;

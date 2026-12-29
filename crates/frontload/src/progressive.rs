@@ -1,0 +1,307 @@
+//! Progressive transfer of a single finite, already muxed Matroska Segment.
+//!
+//! Keep complete Clusters byte-for-byte. Retire position-dependent indexes and
+//! let super::copy rebuild them after EOF. Partial files leave the Segment
+//! length unknown until sealed. Checkpoints occupy a dedicated Void, so don't edit partials.
+use super::{Error, Result};
+use frontload_containers::matroska::{
+    ebml::{Children, read_size, write_id, write_size, write_unknown_size},
+    element_ids::{CLUSTER, CRC32, CUES, EBML, INFO, POSITION, SEEK_HEAD, SEGMENT, TRACKS, VOID},
+};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
+};
+
+const MAGIC: &[u8; 8] = b"FLPART01";
+const SLOT: usize = 16384;
+const ROOM: usize = 2 * SLOT + MAGIC.len() + 8;
+const LIMIT: usize = 1024 * 1024;
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+/// First output bytes and corresponding source cursor. Continue with [batch].
+pub struct Header {
+    /// Write this in place of the original prefix.
+    pub bytes: Vec<u8>,
+    /// First source Cluster offset.
+    pub consumed: usize,
+    /// Recovery storage inside the new header.
+    pub slots: Slots,
+}
+
+/// Build a front reserve from a prefix containing Info, Tracks and at least
+/// the first Cluster header. No spare space is required in the input.
+pub fn prepare(prefix: &[u8], total: u64) -> Result<Header> {
+    let mut roots = Children::new(prefix);
+    let ebml = roots.next().filter(|e| e.id == EBML && !e.truncated && !e.unknown_size).ok_or_else(|| invalid("expected EBML"))?;
+    let segment = roots.next().filter(|e| e.id == SEGMENT && !e.unknown_size).ok_or_else(|| invalid("expected finite Segment"))?;
+    let start = segment.offset + segment.header_len;
+    let size = read_size(&prefix[segment.offset + 4..]).and_then(|(s, _)| s.known()).ok_or_else(|| invalid("Segment size"))?;
+    if start as u64 + size != total || size + ROOM as u64 + 4 >= (1 << 56) - 1 {
+        return Err(invalid("unexpected Segment length"));
+    }
+    let mut bytes = prefix[..ebml.header_len + ebml.data.len()].to_vec();
+    write_id(&mut bytes, SEGMENT);
+    let size_at = bytes.len();
+    write_unknown_size(&mut bytes, 8);
+    let expected = size_at as u64 + 8 + size + ROOM as u64 + 4;
+    let mut info = false;
+    let mut tracks = false;
+    for item in Children::new(segment.data) {
+        if item.id == CLUSTER && info && tracks && !item.unknown_size {
+            write_id(&mut bytes, VOID);
+            write_size(&mut bytes, ROOM as u64, 3);
+            bytes.extend_from_slice(MAGIC);
+            bytes.extend_from_slice(&expected.to_le_bytes());
+            let slots = Slots { base: bytes.len(), expected, size_at };
+            bytes.resize(bytes.len() + 2 * SLOT, 0);
+            if bytes.len() > LIMIT {
+                return Err(invalid("front matter exceeds recovery scan limit"));
+            }
+            return Ok(Header { bytes, consumed: start + item.offset, slots });
+        }
+        if item.truncated || item.unknown_size || item.id == CLUSTER {
+            break;
+        }
+        if item.id == VOID && item.data.starts_with(MAGIC) && item.data.len() == ROOM {
+            return Err(invalid("input already contains recovery storage"));
+        }
+        info |= item.id == INFO;
+        tracks |= item.id == TRACKS;
+        append(&mut bytes, item.id, &segment.data[item.offset..item.offset + item.header_len + item.data.len()])?;
+    }
+    Err(invalid("need Info and Tracks before the first Cluster in the prefix"))
+}
+
+fn append(out: &mut Vec<u8>, id: u32, raw: &[u8]) -> Result<()> {
+    match id {
+        SEEK_HEAD | CUES => {
+            // A Void of exactly the same size keeps the source/output delta constant.
+            let n = raw.len();
+            let width = (1..=8).find(|&w| n > w && ((n - w - 1) as u64) < (1u64 << (7 * w)) - 1).ok_or_else(|| invalid("invalid index length"))?;
+            let payload = n - width - 1;
+            write_id(out, VOID);
+            write_size(out, payload as u64, width);
+            out.resize(out.len() + payload, 0);
+        }
+        CRC32 | SEGMENT | EBML => return Err(invalid("Segment checksum or multiple Segments not supported")),
+        _ => out.extend_from_slice(raw),
+    }
+    Ok(())
+}
+
+/// Return the complete level-one prefix, leaving a split element for the
+/// next call. Consume exactly the returned byte count from the source.
+pub fn batch(data: &[u8], eof: bool) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for item in Children::new(data) {
+        if item.unknown_size {
+            return Err(invalid("unknown element size"));
+        }
+        if item.truncated {
+            break;
+        }
+        if item.id == CLUSTER {
+            let mut blocks = Children::new(item.data);
+            if blocks.any(|b| b.id == POSITION || b.truncated || b.unknown_size) || blocks.damaged() {
+                return Err(invalid("positioned or malformed Cluster"));
+            }
+        }
+        append(&mut out, item.id, &data[item.offset..item.offset + item.header_len + item.data.len()])?;
+    }
+    if eof && out.len() != data.len() {
+        return Err(invalid("incomplete final element"));
+    }
+    Ok(out)
+}
+
+/// Two fixed, alternating BLAKE3-protected records. Callers supply increasing
+/// generations and must serialise all writes to the file.
+#[derive(Clone, Copy, Debug)]
+pub struct Slots {
+    base: usize,
+    expected: u64,
+    size_at: usize,
+}
+
+impl Slots {
+    /// Byte range to exclude from media hashing.
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.base..self.base + 2 * SLOT
+    }
+
+    /// Check the mapping between source and output. Only the new Void and
+    /// widening the Segment size field can change the total length.
+    pub fn matches(self, source: u64, output: u64, total: u64) -> bool {
+        let Some(delta) = self.expected.checked_sub(total) else { return false };
+        (ROOM as u64 + 4..=ROOM as u64 + 11).contains(&delta)
+            && source <= total
+            && output >= self.range().end as u64
+            && output.checked_sub(source) == Some(delta)
+    }
+
+    /// After validating a complete checkpoint, set the finite Segment size
+    /// required by the indexed copy path. Safe to repeat if copying fails.
+    pub fn seal(self, file: &mut File) -> Result<()> {
+        if file.metadata()?.len() != self.expected {
+            return Err(invalid("cannot seal incomplete Segment"));
+        }
+        let mut size = Vec::new();
+        write_size(&mut size, self.expected - self.size_at as u64 - 8, 8);
+        file.seek(SeekFrom::Start(self.size_at as u64))?;
+        file.write_all(&size)?;
+        file.sync_data()?;
+        Ok(())
+    }
+
+    /// Recompute BLAKE3 up to the committed boundary, skipping the records
+    /// and normalizing a sealed Segment to the original unknown size.
+    /// Leaves the cursor ready to append.
+    pub fn hash_prefix(self, file: &mut File, end: u64) -> Result<blake3::Hasher> {
+        let start = self.range().end as u64;
+        if end < start || end > self.expected || end > file.metadata()?.len() {
+            return Err(invalid("invalid prefix length"));
+        }
+        file.rewind()?;
+        let mut hash = blake3::Hasher::new();
+        let mut head = vec![0; self.base];
+        file.read_exact(&mut head)?;
+        let mut size = Vec::new();
+        write_unknown_size(&mut size, 8);
+        head[self.size_at..self.size_at + 8].copy_from_slice(&size);
+        hash.update(&head);
+        file.seek(SeekFrom::Start(start))?;
+        if std::io::copy(&mut file.take(end - start), &mut hash)? != end - start {
+            return Err(invalid("short prefix"));
+        }
+        Ok(hash)
+    }
+
+    /// Flush appended media before replacing one slot. Restores the file cursor.
+    pub fn publish(self, file: &mut File, generation: u64, payload: &[u8]) -> Result<()> {
+        if payload.len() > SLOT - 44 {
+            return Err(invalid("checkpoint too large"));
+        }
+        let mut buf = vec![0; SLOT];
+        buf[32..40].copy_from_slice(&generation.to_le_bytes());
+        buf[40..44].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf[44..44 + payload.len()].copy_from_slice(payload);
+        let hash = blake3::hash(&buf[32..]);
+        buf[..32].copy_from_slice(hash.as_bytes());
+        let pos = file.stream_position()?;
+        file.sync_data()?;
+        file.seek(SeekFrom::Start((self.base + (generation % 2) as usize * SLOT) as u64))?;
+        file.write_all(&buf)?;
+        file.sync_data()?;
+        file.seek(SeekFrom::Start(pos))?;
+        Ok(())
+    }
+
+    /// Locate the dedicated Void before media and read the newest valid record.
+    pub fn recover(file: &mut File) -> Result<(Self, u64, Vec<u8>)> {
+        file.rewind()?;
+        let mut head = Vec::new();
+        file.take(LIMIT as u64).read_to_end(&mut head)?;
+        let mut roots = Children::new(&head);
+        roots.next().filter(|e| e.id == EBML && !e.unknown_size).ok_or_else(|| invalid("missing EBML header"))?;
+        let seg = roots.next().filter(|e| e.id == SEGMENT && e.header_len == 12).ok_or_else(|| invalid("missing Segment"))?;
+        let size_at = seg.offset + 4;
+        let slot = Children::new(seg.data)
+            .take_while(|e| e.id != CLUSTER)
+            .find(|e| e.id == VOID && !e.truncated && e.data.len() == ROOM && e.data.starts_with(MAGIC))
+            .ok_or_else(|| invalid("missing recovery Void"))?;
+        let base = seg.offset + seg.header_len + slot.offset + slot.header_len + MAGIC.len() + 8;
+        let expected = u64::from_le_bytes(slot.data[MAGIC.len()..MAGIC.len() + 8].try_into().map_err(|_| invalid("bad length"))?);
+        if expected < (base + 2 * SLOT) as u64 || expected - size_at as u64 - 8 >= (1 << 56) - 1 {
+            return Err(invalid("invalid expected length"));
+        }
+        let (generation, payload) = slot.data[MAGIC.len() + 8..]
+            .as_chunks::<SLOT>()
+            .0
+            .iter()
+            .filter_map(|buf| {
+                if blake3::hash(&buf[32..]).as_bytes() != &buf[..32] {
+                    return None;
+                }
+                let generation = u64::from_le_bytes(buf[32..40].try_into().ok()?);
+                let len = u32::from_le_bytes(buf[40..44].try_into().ok()?) as usize;
+                Some((generation, buf[44..].get(..len)?))
+            })
+            .max_by_key(|(g, _)| *g)
+            .ok_or_else(|| invalid("no valid checkpoint"))?;
+        Ok((Self { base, expected, size_at }, generation, payload.to_vec()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mkv::{MuxOptions, TrackKind, TrackSpec};
+    use frontload_containers::matroska::MkvWriter;
+    use std::io::Cursor;
+
+    fn fixture() -> Vec<u8> {
+        let mut track = TrackSpec::new(TrackKind::Video, "V_UNCOMPRESSED");
+        track.video_size = Some((16, 16));
+        track.default_duration_ns = Some(40_000_000);
+        let mut writer = MkvWriter::new(Cursor::new(Vec::new()), vec![track], MuxOptions::default()).unwrap();
+        for i in 0..8 {
+            writer.write_frame(0, i * 40_000_000, true, &[1; 32], None).unwrap()
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn split_at_every_byte() {
+        let data = fixture();
+        let h = prepare(&data, data.len() as u64).unwrap();
+        let rest = &data[h.consumed..];
+        let whole = batch(rest, true).unwrap();
+        assert_eq!(whole.len(), rest.len());
+        assert!(h.slots.matches(h.consumed as u64, h.bytes.len() as u64, data.len() as u64));
+        for cut in 0..rest.len() {
+            let mut result = batch(&rest[..cut], false).unwrap();
+            if result.len() < cut {
+                assert!(batch(&rest[..cut], true).is_err())
+            }
+            result.extend(batch(&rest[result.len()..], true).unwrap());
+            assert_eq!(result, whole);
+        }
+        assert!(prepare(&data, data.len() as u64 + 1).is_err());
+        assert!(batch(&[0x1f, 0x43, 0xb6, 0x75, 0x83, 0xa7, 0x81, 0], true).is_err());
+    }
+
+    #[test]
+    fn torn_records_and_stable_prefix() {
+        let data = fixture();
+        let h = prepare(&data, data.len() as u64).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&h.bytes).unwrap();
+        let end = file.stream_position().unwrap();
+        let digest = h.slots.hash_prefix(&mut file, end).unwrap().finalize();
+        assert!(h.slots.publish(&mut file, 1, &[0; SLOT]).is_err());
+        h.slots.publish(&mut file, 1, b"one").unwrap();
+        h.slots.publish(&mut file, 2, b"two").unwrap();
+        assert_eq!(file.stream_position().unwrap(), end);
+        assert_eq!(Slots::recover(&mut file).unwrap().2, b"two");
+        for i in 0..2 {
+            file.seek(SeekFrom::Start((h.slots.base + i * SLOT + 44) as u64)).unwrap();
+            file.write_all(&[0]).unwrap();
+            if i == 0 {
+                assert_eq!(Slots::recover(&mut file).unwrap().2, b"one")
+            }
+        }
+        assert!(Slots::recover(&mut file).is_err());
+        assert_eq!(h.slots.hash_prefix(&mut file, end).unwrap().finalize(), digest);
+        assert!(h.slots.hash_prefix(&mut file, end + 1).is_err());
+        assert!(h.slots.seal(&mut file).is_err());
+        file.write_all(&batch(&data[h.consumed..], true).unwrap()).unwrap();
+        let full = file.stream_position().unwrap();
+        let before = h.slots.hash_prefix(&mut file, full).unwrap().finalize();
+        h.slots.seal(&mut file).unwrap();
+        assert_eq!(h.slots.hash_prefix(&mut file, full).unwrap().finalize(), before);
+    }
+}
