@@ -1,9 +1,9 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M3 complete.** Frontload owns the mapping between logical fields
-and stored metadata. Tagform uses that mapping for the form, JSON output,
-`clone` and the metadata part of `convert`. Each file gets one write plan and
-one owner responsible for publishing it.
+**M1–M4 complete.** Frontload reads metadata, maps fields and previews
+edits. Tagform uses the shared profile for the form, JSON output, `clone`
+and the metadata part of `convert`. The existing Tagform writers still
+publish edits. M5 covers transactional writes and raw restoration.
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
@@ -191,6 +191,35 @@ Exercise both states of Tagform's `F` and `clone --no-faststart` against
 MKV append versus reseat and unchanged files. Where Frontload cannot express
 the requested layout, select the existing safe route at preview time.
 Compare plans in tests without executing a second writer.
+
+### M4 results
+
+Frontload `67787f1` and Tagform `796e6d6` added Matroska placement previews.
+Frontload `17a4429` and Tagform `d042fa5` added movie routing. Tagform pins
+the latter library revision.
+
+- [Read-only estimates](crates/frontload/src/edit.rs) cover method, bytes
+  changed, temporary space, reserve and warnings. Use `Changes::preview`
+  or `preview_matroska` for these estimates. `plan` can recover a journal.
+  The application displays its existing route explanations. Cost estimates
+  for the compatibility writers are outside the generic edit API.
+- [Matroska previews](crates/frontload/src/metadata/matroska.rs) plan the
+  segment title and removal of global aliases together. The replay changed
+  padding on the salvage fixture and verified identical proposed keys with
+  different placement. Sealed progressive storage, a journal arriving after
+  probe and an unmapped property each prevented a write.
+- [Movie previews](crates/frontload/src/metadata/movie.rs) matched all 32
+  writer decisions across four generated inputs, four edits and both
+  faststart preferences. The tests checked exact ISO 6709 text, existing
+  XMP title synchronisation, XMP-only fields and a read-only duplicate key.
+- The [CLI replay](https://github.com/monomadic/tagform/tree/d042fa5/tests/metadata)
+  matched M1. The three original PNGs matched byte for byte. Additional
+  captures covered incomplete and ambiguous inputs and faststart off.
+  Tagform passed 360 tests and Frontload passed 121, with one ignored each.
+
+The existing writer still stages its own operations. Reuse of a confirmed
+preview under lock and comparing the original with a staged repair before
+publication remain M5 work. A field clone can still miss raw tags.
 
 ## M5 — Publish and verify one file at a time
 
