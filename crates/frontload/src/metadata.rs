@@ -11,6 +11,7 @@ mod movie;
 mod restore;
 mod snapshot;
 mod transaction;
+mod transfer;
 pub use restore::{Restoration, restore_matroska};
 pub mod tagform;
 pub use diff::{Annotation, Diff, Difference, Inventory, Record, Span, diff};

@@ -1,4 +1,4 @@
-//! Read-only Matroska placement for the Tagform profile (TAGFORM-MIGRATION.md, M4).
+//! Matroska placement and conversion for the Tagform profile (TAGFORM-MIGRATION.md, M4 and M6).
 //! Determine spelling and placement on the same full walk. Keep one ordered
 //! set of tag edits and the Info change for the combined transaction.
 
@@ -42,30 +42,36 @@ impl Source {
         }
         let mut file = fastmkv::open(path)?;
         crate::mkv::progressive::guard_edit(path, &file.survey.elements)?;
-        let mut changes = Changes::default();
-        let mut extra = Matroska::default();
-        for (key, value) in atoms {
-            if key.eq_ignore_ascii_case("title") {
-                extra.title = Some((!value.is_empty()).then(|| value.clone()));
-                global(&file, &mut changes, key, "");
-            } else {
-                global(&file, &mut changes, key, value);
-            }
-        }
-        for (property, values) in properties {
-            let Some((_, key)) = MKV_PROPERTIES.iter().find(|(p, _)| p == property) else {
-                return Err(format!("Matroska has no mapping for {property}").into());
-            };
-            global(&file, &mut changes, key, &values.join(", "));
-        }
-        if let Some(title) = &extra.title {
-            file.set_title(title.as_deref())?;
-        }
-        tags::stage(&mut file, &changes.tags)?;
+        let (changes, extra) = stage(&mut file, atoms, properties)?;
         let layout = placement(&file, pad)?;
         self.check(path)?;
         Ok(MatroskaPreview { layout, changes, extra })
     }
+}
+
+// Edits and conversions share title cleanup, property mapping and spelling.
+pub(super) fn stage(file: &mut Mkv, atoms: &[(String, String)], properties: &[(String, Vec<String>)]) -> Result<(Changes, Matroska), Cause> {
+    let mut changes = Changes::default();
+    let mut extra = Matroska::default();
+    for (key, value) in atoms {
+        if key.eq_ignore_ascii_case("title") {
+            extra.title = Some((!value.is_empty()).then(|| value.clone()));
+            global(file, &mut changes, key, "");
+        } else {
+            global(file, &mut changes, key, value);
+        }
+    }
+    for (property, values) in properties {
+        let Some((_, key)) = MKV_PROPERTIES.iter().find(|(p, _)| p == property) else {
+            return Err(format!("Matroska has no mapping for {property}").into());
+        };
+        global(file, &mut changes, key, &values.join(", "));
+    }
+    if let Some(title) = &extra.title {
+        file.set_title(title.as_deref())?;
+    }
+    tags::stage(file, &changes.tags)?;
+    Ok((changes, extra))
 }
 
 // Only unlocalised file-wide names participate. The tag editor refuses a
