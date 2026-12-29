@@ -1,9 +1,9 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M5 complete.** Frontload reads, compares and restores metadata and
-verifies staged edits. Tagform retains its single ExifTool in-place route
-for inode and extended attribute preservation. M6 covers field selection
-for cloning and conversion mapping.
+**M1–M6 complete.** Frontload handles metadata reads, edits, byte comparisons,
+Matroska restoration, field clones and conversion mapping. Tagform still
+owns CLI policy, provider commands and stream copying. M7 covers final
+validation and removal of superseded paths.
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
@@ -304,6 +304,36 @@ destination collision checks and explicit `--lossy` consent. Compare chapters,
 streams, unsupported tracks and metadata after conversion. Keep stream
 conversion separate from this migration. Frontload's additional formats,
 subtitle translation and sidecars require a separate CLI decision.
+
+### M6 results
+
+[Frontload `6f67148`](https://github.com/monomadic/frontload/commit/6f67148abed788ba932485002d466fc184622106)
+and [Tagform `2026f95`](https://github.com/monomadic/tagform/commit/2026f956a3de12b30ac2e32c6d3a76024ee5fded)
+passed the [generated replay](https://github.com/monomadic/tagform/blob/2026f95/tests/metadata/README.md).
+
+* `tagform::CloneSelection` resolves ownership against all source fields
+  before applying the selected IDs. With separate Actors and Artist, the
+  previous clone could leave an old XMP cast visible and still report a
+  match on repeat. Updating that property alongside the actors atom keeps
+  the separate Artist and makes the next clone a genuine no-op.
+* The MP4, MOV and MKV batch retained target-only fields and local device
+  IDs. Repeated selective and full clones retained bytes and inodes. The
+  movie accepted a custom XMP property and Matroska refused it unchanged.
+  Simulated low space returned 3 for clone and convert. A mixed failure
+  returned 1.
+* `tagform::MatroskaConversion` maps the metadata and reports unclaimed
+  device keys, unmapped XMP and custom atoms that collide with reserved
+  names. Edits and conversion share the Matroska staging code. The caller
+  retains FFmpeg stream copying, collision protection and loss consent.
+  The MOV fixture preserved both chapters, video, one segment title, cast,
+  Artist, city and custom text. The preview and actual loss report agreed
+  on subtitles, a timecode track, a device identifier and XMP rights.
+  Changing the source or creating the output mid-conversion stopped publication.
+* Frontload passed 125 tests and Tagform passed 365 including the citation
+  check. Each suite had one ignored test. Tagform passed formatting and
+  strict Clippy. Frontload's existing presentation and trim diagnostics
+  were unchanged. All eight previous offscreen PNGs matched byte for byte.
+  Two new captures showed the mixed clone and converted file.
 
 ## M7 — Retire duplicate paths
 
