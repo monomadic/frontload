@@ -8,6 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde = { workspace = true, features = ["derive"] }
 blake3 = "1"
 rustix = { version = "1", features = ["fs"] }
 tempfile = "3"

@@ -350,6 +350,7 @@ dependencies = [
  "mp4tags",
  "reflink-copy",
  "rustix",
+ "serde",
  "tempfile",
 ]
 

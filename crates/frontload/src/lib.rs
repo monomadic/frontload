@@ -42,6 +42,7 @@ pub mod edit;
 pub mod presentation;
 pub mod inplace;
 pub mod inspect;
+pub mod metadata;
 pub mod mkv;
 pub mod mp4;
 pub mod probe;
