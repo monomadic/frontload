@@ -1,6 +1,6 @@
 # Moving Tagform metadata handling into Frontload
 
-**Proposed · M1–M7 open.** Frontload will own the mapping between logical fields
+**M1 complete · M2–M7 open.** Frontload will own the mapping between logical fields
 and stored metadata. Tagform will use that mapping for the form, JSON output,
 `clone` and the metadata part of `convert`. Each file gets one write plan and
 one owner responsible for publishing it.
@@ -67,6 +67,28 @@ Use independent ffprobe and ExifTool reads alongside raw container assertions.
 Use generated files and disposable copies only. Keep Tagform's real-media
 mutation scripts out of unattended runs. Save a fresh offscreen form, mixed
 selection and write preview using Tagform's pseudo-terminal harness.
+
+## M1 results
+
+Baseline inputs were Frontload `fece2c6`, Tagform `9f32f9c` and the Tagform
+sibling fastmkv `8998661`. Tested with Rust 1.98.1, FFmpeg and ffprobe 9.0.2,
+ExifTool 13.55 and MKVToolNix 102.0. The [fixture test](crates/frontload/tests/tagform.rs)
+generates all four specimens. Run `cargo test --locked -p frontload --test tagform`.
+Set `TAGFORM_M1_DIR` to a new directory to retain them and require all tools.
+The [Tagform replay](https://github.com/monomadic/tagform/tree/main/tests/metadata)
+runs the generator itself and checks the CLI against the recorded outputs.
+
+| Specimen | Raw evidence | Tagform result |
+| --- | --- | --- |
+| `segment.mkv` | After a common-title edit, `Info/Title` is still “Segment title” and global `TITLE` is “New title”. | Shows “Segment title”. |
+| `ocean.mp4` | ffprobe reads “New title” and ExifTool reads “XMP title”. The common-title edit preserved the original XMP packet byte for byte. | Shows “XMP title” and reports both the title and 4 vs 3 rating disputes. |
+| `damaged.mkv` | A broken Cues header precedes readable trailing tags indexed by SeekHead. Safe repair refuses it. | Reads “Blue Bay”, Quality 5, two keywords and a custom key. |
+| `salvaged.mkv` | All 24 blocks survived but the SimpleTags disappeared. The segment title survived. | Field cloning restores every displayed value. A second clone proposes no edits, yet ffprobe still finds no track `DURATION`. |
+
+These are baseline observations. Raw API compatibility and field precedence
+have separate tests. Keep the before/after salvage specimens for M3 and M5
+even when the final repair path restores the records. A matching CLI report
+alone cannot establish byte preservation.
 
 ## M2 — Share the schema and pure field rules
 

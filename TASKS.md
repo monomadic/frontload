@@ -86,7 +86,7 @@ Follow the [migration plan](TAGFORM-MIGRATION.md) alongside the
 [Tagform checklist](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
 Record the tested revision and evidence for each stage. Keep raw tag callers compatible.
 
-- [ ] **M1.** Reproduce conflicting MKV and XMP titles. Share generated fixture inputs and expected raw and logical values with Tagform.
+- [x] **M1.** [Baseline results](TAGFORM-MIGRATION.md#m1-results). Reproduce conflicting MKV and XMP titles. Share generated fixture inputs and expected raw and logical values with Tagform.
 - [ ] **M2.** Add `frontload::metadata` with the Tagform field profile, value shapes, aliases, precedence, normalisation, write destinations and conflict tests.
 - [ ] **M3.** Read complete, identity-bound snapshots. Cover trailing MKV tags, segment titles, MP4 namespaces, custom keys and optional XMP property reads with explicit failures.
 - [ ] **M3.** Diff stored metadata byte for byte. Preserve unknowns, scope and duplicate order. Test relocation, incomplete reads and equal decoded values with different bytes. Optional annotations must leave the diff unchanged.
