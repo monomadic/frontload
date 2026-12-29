@@ -14,7 +14,7 @@ use super::{Change, Error, Family, ImageFormat, Result, Scope, System, Tag, Tags
 use crate::inplace::{self, Patch};
 use crate::mp4::copy as mp4_copy;
 
-const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
+pub(crate) const XMP_UUID: [u8; 16] = [0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC];
 /// `und`, packed as ISO 639-2 in a QuickTime language field.
 const UND: u16 = 0x55C4;
 
@@ -196,7 +196,7 @@ fn read_ilst(p: &[u8], keys: Option<&[(u32, String)]>, scope: Scope, out: &mut V
 }
 
 /// A `data` box's value, by its well-known type.
-fn decode(ty: u32, v: &[u8]) -> Value {
+pub(crate) fn decode(ty: u32, v: &[u8]) -> Value {
     let int = |signed: bool| -> Option<i64> {
         if v.is_empty() || v.len() > 8 {
             return None;

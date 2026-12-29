@@ -60,6 +60,19 @@ fn title_conflicts(dir: &Path) {
     assert_eq!(packet(), original);
     let title = run("ffprobe", &["-v", "error", "-show_entries", "format_tags=title", "-of", "default=nw=1:nk=1"], &mp4);
     assert_eq!(title.trim(), "New title");
+    // A space in an XMP packet can change while the displayed title stays
+    // the same. Compare the exact UUID bytes without parsing the XML.
+    let changed = dir.join("packet.mp4");
+    let mut bytes = fs::read(&mp4).unwrap();
+    let xmp = bytes.windows(original.len()).position(|w| w == original).unwrap();
+    let pos = original.windows(2).rposition(|w| w == b"  ").unwrap();
+    bytes[xmp + pos] = b'\t';
+    fs::write(&changed, bytes).unwrap();
+    let report = frontload::metadata::diff(&mp4, &changed).unwrap();
+    assert_eq!(report.differences.len(), 1);
+    let record = report.differences[0].left.as_ref().unwrap();
+    assert_eq!(&*record.data.bytes, original);
+    assert_eq!(record.annotation().unwrap().name, "XMP");
     assert_eq!(run("exiftool", &["-s3", "-XMP-dc:Title"], &mp4).trim(), "XMP title");
 }
 
@@ -95,6 +108,15 @@ fn readable_tail(dir: &Path) {
     // Record the M1 loss on the staging copy. M5 will exercise restoration
     // against this pair before publishing the file.
     assert!(tags::read(&dst).unwrap().tags.is_empty());
+    let partial = frontload::metadata::diff(&src, &src).unwrap();
+    assert!(partial.differences.is_empty());
+    assert!(!partial.identical(), "an incomplete walk cannot establish equality");
+    let report = frontload::metadata::diff(&src, &dst).unwrap();
+    assert!(report.incomplete[0].is_some() && report.incomplete[1].is_none());
+    let missing: Vec<_> = report.differences.iter().filter_map(|d| d.left.as_ref()?.annotation()).map(|a| a.name).collect();
+    for key in ["QUALITY", "CUSTOM_TEST", "ENCODER", "DURATION"] {
+        assert!(missing.iter().any(|name| name == key), "{missing:?}");
+    }
 }
 
 #[test]

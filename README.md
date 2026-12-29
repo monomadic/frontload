@@ -35,6 +35,7 @@ frontload::trim::hard(src, dst, (10., 20.), &Default::default())?; // only those
 | `verify` | Proves a copy kept every packet, tag and chapter. |
 | `inplace` | Safe small writes: clone and rename on APFS, a journal elsewhere. |
 | `mkv`, `mp4` | Policy writers, lossless copies (`mkv::copy`, `mp4::copy`), in-place edit plans. |
+| `metadata` | Compare raw tag records with optional annotations. Resolve field values and edits with the explicit Tagform profile. |
 | `tags` | Every tag system read into one list; Matroska, `mdta`, `ilst` and `udta` written. |
 | `chapters` | Matroska chapters, MP4 `chpl` and QuickTime chapter tracks, read and written. |
 | `subtitles` | Subtitle tracks and `.srt`/`.vtt`/`.ass` files: read, convert, extract, add. |
@@ -112,6 +113,22 @@ Timestamps are exact from MKV to MP4 and within 0.05 ms the other way.
 
 Writers: `frontload::mkv::Writer` and `frontload::mp4::Writer`, each told ahead of time how long
 the file will be (`Plan`) so the reserve fits.
+
+## Comparing stored tags
+
+`frontload::metadata::diff(source, copy)?` compares byte ranges in MP4/MOV
+metadata boxes and Matroska tags and segment titles. Call `identical()` to
+require complete coverage. Inspect `differences` for the paths and left/right
+records. Each record has its stored bytes, offset and any associated key or
+target. Call `annotation()` on demand for a display name and decoded value
+where available. An unknown encoding still participates in the comparison.
+
+Relocating intact records is harmless. Changes to record bytes, targeting,
+duplicate occurrences and item order are reported. A partial MKV scan can
+still find indexed tags after damage. Check `incomplete` before acting on
+a missing record. An unreadable input or a selected box or element over
+128 MiB returns an error. Use `verify` separately for packets and structural
+inventory. The comparison never writes to either input.
 
 ## Trims
 

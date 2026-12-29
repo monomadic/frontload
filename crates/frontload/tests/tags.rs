@@ -372,3 +372,97 @@ fn matroska_title_rotation_tags_and_chapters_commit_together() {
     changes.plan(&path).unwrap().apply().unwrap();
     assert_eq!(frontload::chapters::read(&path).unwrap().editions, chapters.editions);
 }
+
+#[test]
+fn metadata_diff_checks_bytes_before_decoding_and_ignores_relocation() {
+    use frontload::metadata::diff;
+    let a = temp("raw.mp4");
+    let b = temp("raw-copy.mp4");
+    tight(&a);
+    let copy = || mp4::copy::copy(&a, &b, Default::default()).unwrap();
+    copy();
+    assert!(diff(&a, &b).unwrap().identical());
+    let tag = text(System::Mdta, "rating", "4");
+    tags::write(&a, &[tag]).unwrap();
+    tags::write(&b, &[set(System::Mdta, "rating", Value::Integer(4))]).unwrap();
+    let report = diff(&a, &b).unwrap();
+    assert!(!report.identical());
+    assert_eq!(report.differences.len(), 1);
+    let d = &report.differences[0];
+    let (left, right) = (d.left.as_ref().unwrap(), d.right.as_ref().unwrap());
+    assert_ne!(left.data.bytes, right.data.bytes);
+    assert_eq!(left.annotation(), right.annotation());
+    assert_eq!(left.annotation().unwrap().value.as_deref(), Some("4"));
+    for (file, record) in [(&a, left), (&b, right)] {
+        let bytes = std::fs::read(file).unwrap();
+        for span in [&record.data, record.context.as_ref().unwrap()] {
+            let start = span.offset as usize;
+            assert_eq!(&bytes[start..start + span.bytes.len()], &*span.bytes);
+        }
+    }
+
+    // Only the key changes. The ilst item itself still says "4".
+    let mut raw = std::fs::read(&a).unwrap();
+    let name = left.context.as_ref().unwrap().offset as usize + 8;
+    raw[name..name + 6].copy_from_slice(b"custom");
+    std::fs::write(&b, &raw).unwrap();
+    let keyed = diff(&a, &b).unwrap();
+    assert!(keyed.differences.iter().any(|d| d.left.as_ref().is_some_and(|l| l.annotation().is_some_and(|a| a.name == "rating"))));
+
+    // Relocate all metadata by changing the spare room before a private UUID.
+    let private = [0u32.to_be_bytes().as_slice(), b"uuid", &[7; 16], b"binary"].concat();
+    raw.extend(&private);
+    std::fs::write(&a, &raw).unwrap();
+    let c = temp("raw-relocated.mp4");
+    mp4::copy::copy(&a, &c, mp4::copy::Options { room: 8192 }).unwrap();
+    assert!(diff(&a, &c).unwrap().identical());
+    *raw.last_mut().unwrap() ^= 1;
+    std::fs::write(&b, &raw).unwrap();
+    let opaque = diff(&a, &b).unwrap();
+    assert_eq!(opaque.differences.len(), 1);
+    assert!(opaque.differences[0].left.as_ref().unwrap().annotation().is_none());
+}
+
+#[test]
+fn metadata_diff_detects_segment_title_and_raw_mkv_tags() {
+    use frontload::{
+        edit::{Changes, Matroska},
+        metadata::diff,
+    };
+    let a = temp("raw.mkv");
+    let b = temp("raw-copy.mkv");
+    mkv_file(&a);
+    std::fs::copy(&a, &b).unwrap();
+    let mut changes = Changes::default();
+    changes.tags.push(text(System::Matroska, "TITLE", "One"));
+    changes.plan_matroska(&b, Matroska { title: Some(Some("Two".into())), ..Default::default() }).unwrap().apply().unwrap();
+    let r = diff(&a, &b).unwrap();
+    assert_eq!(r.incomplete, [None, None]);
+    let names: Vec<_> = r.differences.iter().filter_map(|d| d.right.as_ref()?.annotation()).map(|a| a.name).collect();
+    assert_eq!(names, ["Info/Title", "TITLE"]);
+    assert!(r.differences.iter().all(|d| d.left.is_none()));
+    assert!(diff(&b, &a).unwrap().differences.iter().all(|d| d.right.is_none()));
+    assert!(diff(&b, &b).unwrap().identical());
+}
+
+#[test]
+fn repeated_metadata_names_do_not_hide_one_changed_record() {
+    use frontload::metadata::diff;
+    let a = temp("repeated.mkv");
+    let b = temp("changed.mkv");
+    mkv_file(&a);
+    tags::write(&a, &[text(System::Matroska, "ONE", "first"), text(System::Matroska, "TWO", "second")]).unwrap();
+    let mut bytes = std::fs::read(&a).unwrap();
+    let at = bytes.windows(3).position(|w| w == b"TWO").unwrap();
+    bytes[at..at + 3].copy_from_slice(b"ONE");
+    std::fs::write(&a, &bytes).unwrap();
+    let changed = bytes.windows(6).position(|w| w == b"second").unwrap();
+    bytes[changed] = b'S';
+    std::fs::write(&b, bytes).unwrap();
+    let result = diff(&a, &b).unwrap();
+    assert_eq!(result.differences.len(), 1);
+    let d = &result.differences[0];
+    assert!(d.path.ends_with("ONE[1]"));
+    assert_eq!(d.left.as_ref().unwrap().annotation().unwrap().value.as_deref(), Some("second"));
+    assert_eq!(d.right.as_ref().unwrap().annotation().unwrap().value.as_deref(), Some("Second"));
+}

@@ -5,7 +5,9 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+mod diff;
 pub mod tagform;
+pub use diff::{Annotation, Diff, Difference, Record, Span, diff};
 
 /// A field value before presentation. Lists retain their original boundaries
 /// until the destination calls for a comma-separated text value.

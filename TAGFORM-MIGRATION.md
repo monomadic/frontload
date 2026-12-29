@@ -1,7 +1,7 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1 complete · M2–M7 open.** Frontload will own the mapping between logical fields
-and stored metadata. Tagform will use that mapping for the form, JSON output,
+**M1–M2 complete · M3 underway.** Frontload owns the mapping between logical fields
+and stored metadata. Tagform uses that mapping for the form, JSON output,
 `clone` and the metadata part of `convert`. Each file gets one write plan and
 one owner responsible for publishing it.
 
@@ -105,7 +105,20 @@ the distinction between Tagform's 0–5 rating and Switchblade's QuickTime
 rescale or overwrite a different rating key. Reject conflicting manual
 Actors and Artist edits before confirmation. Require schema and JSON parity.
 
+### M2 results
+
+Frontload `6c93340` and Tagform `9aae35b` matched the M1 replay from
+Tagform `e6a30ac` and Frontload `71c82a6`. The schema output and all three
+offscreen PNGs matched byte for byte. Single and mixed JSON, clone dry runs,
+conversion refusal and conflict tests passed using the original readers.
+
 ## M3 — Read complete snapshots and diff metadata bytes
+
+**Read-only comparison available.** [The byte diff](crates/frontload/src/metadata/diff.rs)
+reports the missing file and track tags even after the field clone. The
+damaged source also yields a partial-coverage warning, so it cannot pass as
+identical. Replacing the client readers and implementing raw restoration
+remain separate tasks.
 
 Read MP4/MOV metadata through Frontload, including both metadata box locations,
 iTunes and user-data aliases, typed values, duplicate keys and unknown atoms.
