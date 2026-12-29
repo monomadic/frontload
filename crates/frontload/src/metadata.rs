@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 mod diff;
+mod matroska;
 mod snapshot;
 pub mod tagform;
 pub use diff::{Annotation, Diff, Difference, Inventory, Record, Span, diff};

@@ -72,7 +72,7 @@ impl Edit {
     /// Estimate costs without taking a write lock or recovering pending journals.
     pub fn preview(self, path: &Path) -> Result<crate::edit::Preview> {
         self.validate()?;
-        Changes::default().preview(path, self)
+        Changes::default().preview_with(path, None, Some(self))
     }
 
     fn validate(self) -> Result<()> {

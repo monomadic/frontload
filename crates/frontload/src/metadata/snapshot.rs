@@ -40,6 +40,7 @@ pub struct Source {
 
 impl Source {
     pub fn is_current(&self, path: &Path) -> tags::Result<bool> {
+        crate::edit::require_clean(path)?;
         Ok(crate::edit::identity(path)? == self.identity)
     }
 
@@ -47,7 +48,7 @@ impl Source {
         self.read_only.as_deref()
     }
 
-    fn check(&self, path: &Path) -> Result<(), Cause> {
+    pub(super) fn check(&self, path: &Path) -> Result<(), Cause> {
         if !self.is_current(path)? {
             return Err("file changed while reading metadata, reopen it".into());
         }
@@ -80,10 +81,14 @@ impl Snapshot {
     /// Native reads never start a subprocess. Passing a provider adds
     /// property decoding and the compatibility projection for movie files.
     pub fn read(path: &Path, provider: Option<&dyn Provider>) -> Result<Self, Cause> {
+        crate::edit::require_clean(path)?;
         let mut source = Source { identity: crate::edit::identity(path)?, read_only: None };
         let (tags, atoms, xmp) = if crate::probe::sniff(&mut File::open(path)?)? {
             let (tags, atoms, xmp) = match fastmkv::open(path) {
-                Ok(m) => matroska(&m.tags, m.title(), m.global()),
+                Ok(m) => {
+                    crate::mkv::progressive::guard_edit(path, &m.survey.elements)?;
+                    matroska(&m.tags, m.title(), m.global())
+                }
                 Err(fastmkv::Error::Refused(reason)) => {
                     source.read_only = Some(reason.detail);
                     let m = fastmkv::read(path)?;

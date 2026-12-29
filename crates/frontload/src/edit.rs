@@ -69,6 +69,16 @@ pub(crate) fn identity(path: &Path) -> Result<Identity> {
     Ok([m.dev(), m.ino(), m.len(), m.mtime() as u64, m.mtime_nsec() as u64, m.ctime() as u64, m.ctime_nsec() as u64])
 }
 
+/// A read-only caller must never trigger journal recovery. Even a dangling
+/// link at the journal name prevents a new journal from being created.
+pub(crate) fn require_clean(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(inplace::journal_path(path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(_) => Err(Error::Unsupported("Recover the pending edit and reopen the file".into())),
+    }
+}
+
 impl Changes {
     fn movie(&self, body: &[u8], family: tags::Family, wide: bool, op: Option<Edit>) -> Result<Mp4Edit> {
         if let Some(op) = op {
@@ -84,6 +94,7 @@ impl Changes {
 
     fn matroska(&self, path: &Path, extra: Option<&Matroska>, op: Option<Edit>) -> Result<fastmkv::Mkv> {
         let mut file = fastmkv::open(path).map_err(|e| Error::Malformed(e.into()))?;
+        crate::mkv::progressive::guard_edit(path, &file.survey.elements)?;
         if let Some(op) = op {
             op.matroska(path, &mut file)?;
         }
@@ -129,11 +140,24 @@ impl Changes {
         self.inspect(path, extra, presentation)
     }
 
-    pub(crate) fn preview(&self, path: &Path, op: Edit) -> Result<Preview> {
-        if inplace::journal_path(path).try_exists()? {
-            return Err(Error::Unsupported("Recover the pending edit before saving".into()));
+    /// Estimate metadata, track and chapter edits without acquiring a
+    /// write handle, recovering journals or returning an applicable plan.
+    pub fn preview(&self, path: &Path) -> Result<Preview> {
+        self.preview_with(path, None, None)
+    }
+
+    /// Include Info/Title or track rotation in the same read-only estimate.
+    pub fn preview_matroska(&self, path: &Path, extra: Matroska) -> Result<Preview> {
+        self.preview_with(path, Some(extra), None)
+    }
+
+    pub(crate) fn preview_with(&self, path: &Path, extra: Option<Matroska>, op: Option<Edit>) -> Result<Preview> {
+        require_clean(path)?;
+        let p = self.inspect(path, extra, op)?;
+        require_clean(path)?;
+        if identity(path)? != p.identity {
+            return Err(Error::InPlace(inplace::Error::Changed { offset: 0 }));
         }
-        let p = self.inspect(path, None, Some(op))?;
         Ok(Preview {
             method: p.method,
             bytes_changed: p.bytes_changed,

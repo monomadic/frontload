@@ -571,6 +571,7 @@ fn add_mkv(path: &Path, subs: &Subtitles, opts: &TrackOptions) -> Result<Added> 
     let entry = element_min(fastmkv::ebml::TRACK_ENTRY, &entry.concat());
     let refused = |e: fastmkv::Error| Error::Unsupported(e.into());
     let mut mkv = fastmkv::open(path).map_err(refused)?;
+    crate::mkv::progressive::guard_edit(path, &mkv.survey.elements).map_err(|e| Error::Unsupported(e.into()))?;
     mkv.edit_track_entries(|entries| entries.push(entry)).map_err(refused)?;
     crate::tags::replace_with_copy(path, |tmp| {
         mkv.reseat_adding_blocks(tmp, fastmkv::Padding::default(), number, &blocks).map_err(crate::Cause::from)?;

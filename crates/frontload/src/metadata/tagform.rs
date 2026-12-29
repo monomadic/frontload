@@ -2,6 +2,7 @@
 //! as reported by its probe. XMP property names keep their namespace and case.
 //! Raw metadata comparison must never use these normalised values.
 
+pub use super::matroska::{MatroskaLayout, MatroskaPreview};
 pub use super::snapshot::{MKV_PROPERTIES, Provider, Snapshot, Source};
 use super::{Field, Shape, Value, Values, atom_text, xmp_values};
 use std::collections::BTreeMap;

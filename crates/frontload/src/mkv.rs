@@ -22,7 +22,7 @@ pub mod progressive;
 /// Edit tags, title and display rotation in place, and measure length and frame rate from the
 /// blocks, without touching the clusters: [`fastmkv`].
 pub use fastmkv as edit;
-pub use fastmkv::inspect::{inspect, Inspection, Limits, Usage};
+pub use fastmkv::inspect::{Inspection, Limits, Usage, inspect};
 
 /// Bytes allowed for one cue point: CuePoint, CueTime and CueTrackPositions with an 8-byte
 /// cluster position come to 27; the rest is slack.
@@ -115,6 +115,7 @@ pub(crate) enum Planned {
 
 /// Plan the staged changes and write them in place. `Ok(None)` when there is nothing to write.
 pub(crate) fn plan_and_write(mkv: &fastmkv::Mkv) -> std::result::Result<Option<inplace::Method>, Planned> {
+    progressive::guard_edit(&mkv.path, &mkv.survey.elements).map_err(|e| Planned::InPlace(e.into()))?;
     let plan = match mkv.plan() {
         Ok(p) => p,
         Err(e) if e.kind() == Some(fastmkv::Kind::NeedsReseat) => return Err(Planned::NeedsCopy),
@@ -131,7 +132,9 @@ pub(crate) fn plan_and_write(mkv: &fastmkv::Mkv) -> std::result::Result<Option<i
 }
 
 pub fn write_plan(plan: &edit::Plan) -> std::result::Result<inplace::Method, inplace::Error> {
-    let _guard = inplace::begin(&plan.path)?;
+    let mut guard = inplace::begin(&plan.path)?;
+    let survey = fastmkv::scan::survey(&mut guard).map_err(|e| inplace::Error::Patches(e.to_string()))?;
+    progressive::guard_edit(&plan.path, &survey.elements)?;
     write_locked(plan)
 }
 

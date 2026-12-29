@@ -568,3 +568,100 @@ fn snapshot_projects_only_global_matroska_names_and_prefers_info() {
     Changes::default().plan_matroska(&path, Matroska { title: Some(Some("preferred".into())), rotation: None }).unwrap().apply().unwrap();
     assert_eq!(Snapshot::read(&path, None).unwrap().atoms["title"], Row::text("preferred"));
 }
+
+#[test]
+fn previews_leave_pending_journals_and_files_untouched() {
+    use frontload::{
+        edit::{Changes, Matroska},
+        inplace,
+        metadata::tagform::Snapshot,
+    };
+    let movie = temp("pending.mp4");
+    let segment = temp("pending.mkv");
+    roomy(&movie, Brand::Mp4);
+    mkv_file(&segment);
+    for path in [&movie, &segment] {
+        let snapshot = Snapshot::read(path, None).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let changes = Changes::default();
+        assert!(changes.preview(path).is_ok());
+        let journal = inplace::journal_path(path);
+        std::fs::write(&journal, b"pending").unwrap();
+        assert!(changes.preview(path).unwrap_err().to_string().contains("Recover"));
+        assert!(changes.preview_matroska(path, Matroska::default()).unwrap_err().to_string().contains("Recover"));
+        assert!(Snapshot::read(path, None).is_err());
+        assert!(snapshot.source.is_current(path).is_err());
+        assert_eq!(std::fs::read(&journal).unwrap(), b"pending");
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        std::fs::remove_file(journal).unwrap();
+    }
+}
+
+#[test]
+fn tagform_matroska_preview_is_read_only_and_combines_title_and_global_edits() {
+    use frontload::metadata::tagform::{MatroskaLayout, Snapshot};
+    let path = temp("title-cleanup.mkv");
+    mkv_file(&path);
+    tags::write(
+        &path,
+        &[
+            text(System::Matroska, "TITLE", "One"),
+            text(System::Matroska, "Title", "Two"),
+            text(System::Matroska, "Artist", "old"),
+            text(System::Matroska, "artist", "latest"),
+            text(System::Matroska, "Keep", "untouched"),
+        ],
+    )
+    .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let source = Snapshot::read(&path, None).unwrap().source;
+    let fields = [("title".into(), "Only".into()), ("artist".into(), "new".into()), ("custom".into(), "New".into())];
+    let location = [("XMP-iptcExt:LocationCreatedCity".into(), vec!["Porto".into()])];
+    let preview = source.preview_matroska(&path, &fields, &location, true).unwrap();
+    assert!(source.preview_matroska(&path, &[], &[("XMP-unknown:Test".into(), vec![])], false).is_err());
+    let estimate = preview.changes.preview_matroska(&path, preview.extra.clone()).unwrap();
+    assert!(estimate.bytes_changed > 0);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let plan = preview.changes.plan_matroska(&path, preview.extra).unwrap();
+    assert_eq!(plan.method, estimate.method);
+    assert_eq!(plan.bytes_changed, estimate.bytes_changed);
+    plan.apply().unwrap();
+    let file = mkv::edit::open(&path).unwrap();
+    assert_eq!(file.title().as_deref(), Some("Only"));
+    assert!(!file.global().any(|(k, _)| k.eq_ignore_ascii_case("title")));
+    assert_eq!(file.get("Artist"), None);
+    assert_eq!(file.get("artist"), Some("new"));
+    assert_eq!(file.get("Keep"), Some("untouched"));
+    assert_eq!(file.get("CUSTOM"), Some("New"));
+    assert_eq!(file.get("LOCATION_CITY"), Some("Porto"));
+    assert!(source.preview_matroska(&path, &fields, &location, true).is_err());
+    let fresh = Snapshot::read(&path, None).unwrap();
+    for pad in [false, true] {
+        assert_eq!(fresh.source.preview_matroska(&path, &fields, &location, pad).unwrap().layout, MatroskaLayout::Unchanged);
+    }
+}
+
+#[test]
+fn sealed_progressive_storage_is_not_tag_padding() {
+    use frontload::{edit::Changes, metadata::tagform::Snapshot, mkv::progressive};
+    use std::io::Write;
+    let path = temp("checkpoint.mkv");
+    mkv_file(&path);
+    let bytes = std::fs::read(&path).unwrap();
+    let header = progressive::prepare(&bytes, bytes.len() as u64).unwrap();
+    let mut output = rw(&path);
+    output.write_all(&header.bytes).unwrap();
+    output.write_all(&progressive::batch(&bytes[header.consumed..], true).unwrap()).unwrap();
+    header.slots.publish(&mut output, 1, b"transfer").unwrap();
+    header.slots.seal(&mut output).unwrap();
+    drop(output);
+    assert!(mkv::edit::open(&path).is_ok());
+    let sealed = std::fs::read(&path).unwrap();
+    let mut changes = Changes::default();
+    changes.tags.push(text(System::Matroska, "LABEL", "must be refused"));
+    assert!(changes.preview(&path).unwrap_err().to_string().contains("progressive"));
+    assert!(changes.plan(&path).is_err());
+    assert!(tags::write(&path, &changes.tags).is_err());
+    assert!(Snapshot::read(&path, None).unwrap_err().to_string().contains("progressive"));
+    assert_eq!(std::fs::read(&path).unwrap(), sealed);
+}

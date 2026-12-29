@@ -20,6 +20,22 @@ use crate::recovery::{self, Checkpoint, SLOT};
 const ROOM: usize = 2 * SLOT + MAGIC.len() + 8;
 const LIMIT: usize = 1024 * 1024;
 
+/// A sealed transfer can pass the ordinary editing preflight while its
+/// recovery Void is still in use. Protect the reservation even before the
+/// first checkpoint and after a torn update. Read only candidate markers.
+pub(crate) fn guard_edit(path: &std::path::Path, elements: &[fastmkv::scan::Element]) -> std::io::Result<()> {
+    for element in elements.iter().filter(|e| e.id == fastmkv::ebml::VOID && e.size == ROOM as u64) {
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(element.data_offset()))?;
+        let mut marker = [0; MAGIC.len()];
+        file.read_exact(&mut marker)?;
+        if &marker == MAGIC {
+            return Err(std::io::Error::other("finish the progressive Matroska transfer before editing its recovery space"));
+        }
+    }
+    Ok(())
+}
+
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
