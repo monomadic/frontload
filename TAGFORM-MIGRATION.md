@@ -1,9 +1,9 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M6 complete.** Frontload handles metadata reads, edits, byte comparisons,
+**M1–M7 complete.** Frontload handles metadata reads, edits, byte comparisons,
 Matroska restoration, field clones and conversion mapping. Tagform still
-owns CLI policy, provider commands and stream copying. M7 covers final
-validation and removal of superseded paths.
+owns CLI policy, provider commands and stream copying. See the
+[public API](README.md#tagform-field-edits) and [tested limits](#m7-results).
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
@@ -348,6 +348,48 @@ pass. Remove direct fastmkv and mp4box dependencies when unused, commit
 `Cargo.lock`, update CI's sibling checkout and test a clean build. Update
 installation, runtime asset and design guidance. Keep required ExifTool
 configuration and external tools documented while any path depends on them.
+
+### M7 results
+
+[Tagform `3130d77`](https://github.com/monomadic/tagform/commit/3130d776f5999bf9cd849bc229a867e4607fcfef)
+keeps the M6 library pin [`6f67148`](https://github.com/monomadic/frontload/commit/6f67148abed788ba932485002d466fc184622106).
+Only documentation changed in Frontload. The previous client was `2026f95`.
+Tagform removed its test-only movie writer, old snapshot reader and duplicate
+Matroska projection and placement logic. Cargo now reaches fastmkv and
+mp4box only through Frontload. The form retains its controls and provider
+capabilities. The shared schema remains the sole storage definition.
+
+* An archive of the pinned revision passed 366 tests across `frontload`,
+  `frontload-containers`, `fastmkv`, `moover` and `mp4tags`. Three ignored
+  tests require an external corpus or generate fixtures.
+* Tagform passed formatting, strict Clippy and 353 tests including citations.
+  The real-camera test remains opt-in. The native byte tests run in
+  `mp4tags`. The locked build and tests also passed from an isolated tree
+  with no sibling repositories, an empty target directory and cached dependencies.
+* The [generated replay](https://github.com/monomadic/tagform/tree/3130d776f5999bf9cd849bc229a867e4607fcfef/tests/metadata)
+  passed before and after cleanup and with a separately installed test
+  binary and ExifTool configuration. It checked all 25 fields, CLI reports,
+  clone and conversion, incomplete reads, raw restoration and low space.
+  All ten offscreen PNGs matched byte for byte. Live terminal fonts were
+  outside this check.
+
+#### Remaining compatibility paths
+
+The [Tagform fixtures](https://github.com/monomadic/tagform/blob/3130d776f5999bf9cd849bc229a867e4607fcfef/src/tags/fixtures.rs)
+exercise these paths on generated media. A preview selects the route once.
+A failed write or verification stops the job.
+
+| Layout or operation | Reason and limit | Regression coverage |
+| --- | --- | --- |
+| MP4/MOV with XMP or no known packet | ExifTool reads properties for every movie. A failed read cannot establish absence. | `snapshots_preserve_movie_and_matroska_inputs`, `malformed_xmp_output_is_not_an_empty_packet` |
+| Header dates, uncommon or duplicate movie values | ffprobe supplies compatible format tags and checks writes independently. Ambiguous targets stay read only. | `a_cameras_creation_time_is_the_date_and_survives_a_remux`, `ambiguous_movie_tables_are_readable_but_not_writable` |
+| Supported existing movie keys with no index move | One locked ExifTool edit preserves inode and extended attributes but cannot roll back. Custom keys need `assets/tagform.exiftool.cfg`. ISO 6709 requires a rewrite. | `an_in_place_write_verifies_its_xmp`, `exiftool_keeps_the_inode_and_extended_attributes`, `movie_preview_matches_the_compatibility_routes_without_writing` |
+| Fragmented MP4 or unsupported movie tag layout needing a rewrite | When the survey declines, FFmpeg may remux. Existing or requested XMP requires a second ExifTool step on the same stage. Unplanned loss blocks publication. | `a_fragmented_file_is_declined_by_the_native_writer`, `xmp_written_to_a_file_without_any_is_not_dropped`, `artwork_loss_is_refused_before_replacement` |
+| Matroska with a refused full walk | Indexed values can supply a field clone. The source stays read only and an incomplete byte comparison cannot prove equality. | `a_matroska_file_that_cannot_be_edited_is_left_alone`, damaged MKV replay |
+| MP4/MOV to Matroska | Tagform uses FFmpeg to copy streams and chapters. Unmapped metadata and unsupported streams require explicit loss consent. | `a_conversion_that_would_lose_something_is_refused`, MOV transfer replay |
+
+Real GoPro metadata and large files with 32-bit chunk offset overflow
+remain unverified. The timed metadata test uses a synthetic MOV.
 
 **Rollback.** Keep the last known-good Tagform commit and Frontload pin for
 each stage. A regression disables the affected route for future plans by

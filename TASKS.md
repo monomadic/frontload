@@ -95,4 +95,4 @@ Record the tested revision and evidence for each stage. Keep raw tag callers com
 - [x] **M5.** Diff the original against the staged repair, clone selected raw records where compatible and diff again before publication. Reproduce the salvage loss of file and track tags.
 - [x] **M5.** Apply and verify each file in one transaction. Test staged XMP edits, stale sources, recovery, filesystem attributes, packet preservation and insufficient space.
 - [x] **M6.** Share selective cloning and conversion metadata mapping. Test device-key exclusions, field ownership, XMP-only fields, loss reporting and idempotence.
-- [ ] **M7.** Run the shared corpus and affected crate suites, document the public API and remaining limits, and record the Frontload revision adopted by Tagform.
+- [x] **M7.** [Tagform `3130d77`](https://github.com/monomadic/tagform/commit/3130d776f5999bf9cd849bc229a867e4607fcfef) uses Frontload `6f67148`. [API](README.md#tagform-field-edits) and [results](TAGFORM-MIGRATION.md#m7-results) cover the shared corpus, affected crates, standalone build and remaining external tools.
