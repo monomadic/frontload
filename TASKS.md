@@ -66,5 +66,6 @@
 
 - [x] Add mkv::progressive for finite, already muxed streams. Create recovery space, retain complete Clusters, alternate BLAKE3-protected records, verify committed prefixes and seal the Segment before indexed copy. Test splits and torn records.
 - [ ] Protect active recovery space from in-place tag edits. Test interrupted initialisation, sealing and network-volume recovery.
-- [ ] Extend the frame writer for independently arriving tracks, timing checkpoints, append and in-place Cues/SeekHead finalisation.
+- [x] Add a progressive cluster writer for independent packet streams. Support exact input Cluster restart, open-ended checkpoints, deterministic headers and append after restart. The yt-download paired fixture verifies reordered H.264 and delayed AAC, recovery and indexed finalisation via repair.
+- [ ] Finalise progressive mux output in place with Cues, Duration and SeekHead. Test interruption during publication and reserve overflow.
 - [ ] Define permanent per-track BLAKE3 leaves and roots independent of mutable metadata. Test remux, edits, truncation and corruption localisation. Expose hash and verify-hash operations separately from transient transfer checkpoints.

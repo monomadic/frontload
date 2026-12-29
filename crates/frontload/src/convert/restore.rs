@@ -221,7 +221,7 @@ pub(super) fn info_title(info: &[u8]) -> Option<String> {
 // ---- Track sidecars ---------------------------------------------------------------------------
 
 /// A Matroska track as a [`TrackSpec`] for a new file, keeping everything the writer can say.
-pub(super) fn spec_of(t: &matroska::Track) -> TrackSpec {
+pub(crate) fn spec_of(t: &matroska::Track) -> TrackSpec {
     let mut spec = TrackSpec::new(t.kind, t.codec_id.clone());
     spec.codec_private = t.codec_private.clone();
     spec.default_duration_ns = t.default_duration_ns;

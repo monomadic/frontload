@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
 struct InCluster {
+    offset: u64,
     ts: i64,
     end: Option<u64>,
 }
@@ -115,6 +116,28 @@ impl<S: ByteSource> Demuxer<S> {
             .collect())
     }
 
+    /// Absolute Cluster header offset of the last packet returned. Save
+    /// together with its packet offset and lace index for exact resumption.
+    pub fn cluster_offset(&self) -> Option<u64> {
+        self.cluster.map(|c| c.offset)
+    }
+
+    /// Restart at an earlier Cluster without a full index or keyframe seek.
+    /// Iterate to the saved packet in decode order before continuing.
+    pub fn restart_cluster(&mut self, offset: u64) -> Result<()> {
+        let end = self.file.segment_end;
+        if offset < self.file.first_cluster.unwrap_or(end) || offset >= end {
+            return Err(Error::Invalid("Cluster cursor outside media".into()));
+        }
+        let mut io = Io::new(&self.src, &mut self.cache);
+        if !io.header(offset, end)?.is_some_and(|h| h.id == CLUSTER) {
+            return Err(Error::Invalid("cursor is not a Cluster".into()));
+        }
+        self.rewind();
+        self.pos = offset;
+        Ok(())
+    }
+
     /// Rewind to the first cluster.
     pub fn rewind(&mut self) {
         self.pos = self.file.first_cluster.unwrap_or(self.file.segment_end);
@@ -170,7 +193,7 @@ impl<S: ByteSource> Demuxer<S> {
         self.done = false;
         self.pos = block_offset;
         let known = c.end;
-        self.cluster = Some(InCluster { ts: cluster_timestamp(c.timestamp), end: Some(known) });
+        self.cluster = Some(InCluster { offset: c.offset, ts: cluster_timestamp(c.timestamp), end: Some(known) });
         self.skip_laces = (lace > 0).then_some((block_offset, lace));
     }
 
@@ -287,7 +310,7 @@ impl<S: ByteSource> Demuxer<S> {
                 match h.id {
                     TIMESTAMP => {
                         let ts = ebml::uint(io.peek_int(h.data_start(), he)?).map_or(c.ts, cluster_timestamp);
-                        self.cluster = Some(InCluster { ts, end: c.end });
+                        self.cluster = Some(InCluster { ts, ..c });
                     }
                     SIMPLE_BLOCK | BLOCK_GROUP => {
                         if let Some(b) = parse_block_elem(&mut io, &h, he, c.ts, lookup)? {
@@ -319,7 +342,7 @@ impl<S: ByteSource> Demuxer<S> {
             };
             match h.id {
                 CLUSTER => {
-                    self.cluster = Some(InCluster { ts: 0, end: h.size.known().map(|_| h.end(seg_end)) });
+                    self.cluster = Some(InCluster { offset: h.pos, ts: 0, end: h.size.known().map(|_| h.end(seg_end)) });
                     self.pos = h.data_start();
                 }
                 EBML | SEGMENT => return Ok(false),

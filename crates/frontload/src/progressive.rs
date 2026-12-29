@@ -1,7 +1,7 @@
-//! Progressive transfer of a single finite, already muxed Matroska Segment.
+//! Progressive Matroska transfer and muxing from independent packet streams.
 //!
-//! Keep complete Clusters byte-for-byte. Retire position-dependent indexes and
-//! let super::copy rebuild them after EOF. Partial files leave the Segment
+//! [prepare] preserves existing Clusters. [Mux] creates new Clusters from
+//! independently timed tracks. Both paths leave the Segment
 //! length unknown until sealed. Checkpoints occupy a dedicated Void, so don't edit partials.
 use super::{Error, Result};
 use frontload_containers::matroska::{
@@ -20,6 +20,65 @@ const LIMIT: usize = 1024 * 1024;
 
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
+}
+
+/// Progressive muxing with an unknown final length. Recreate with the
+/// same tracks on resume and compare the header before appending. Use
+/// [crate::repair::repair] on the completed file to measure duration,
+/// remove transient storage and build front Cues without re-encoding.
+pub struct Mux {
+    writer: frontload_containers::matroska::ClusterWriter,
+    header: Vec<u8>,
+    slots: Slots,
+}
+
+impl Mux {
+    /// Build the output track descriptions from readable Matroska inputs.
+    pub fn new(tracks: &[&super::Track]) -> Result<Self> {
+        if tracks.iter().any(|t| !t.frames_readable()) {
+            return Err(Error::Unsupported("unreadable track encoding".into()));
+        }
+        let specs = tracks.iter().map(|t| crate::convert::spec_of(t)).collect();
+        let opts = super::MuxOptions { writing_app: "frontload".into(), reserve_bytes: super::DEFAULT_TAG_ROOM, ..Default::default() };
+        let writer = frontload_containers::matroska::ClusterWriter::new(specs, opts)?;
+        let mut header = writer.header().to_vec();
+        let size_at = Children::new(&header).nth(1).ok_or_else(|| invalid("missing Segment"))?.offset + 4;
+        let slots = reserve(&mut header, size_at, 0)?;
+        Ok(Self { writer, header, slots })
+    }
+
+    /// Write once before appending any clusters. The records begin empty.
+    pub fn header(&self) -> &[u8] {
+        &self.header
+    }
+
+    /// Checkpoint storage for this header.
+    pub fn slots(&self) -> Slots {
+        self.slots
+    }
+
+    /// Interleave packets in decode order with absolute presentation times.
+    pub fn push(&mut self, track: usize, packet: &super::Packet) -> Result<()> {
+        self.writer.push(track, packet)
+    }
+
+    /// Return complete clusters ready to append before publishing a checkpoint.
+    pub fn drain(&mut self) -> Result<Vec<u8>> {
+        self.writer.drain()
+    }
+}
+
+fn reserve(bytes: &mut Vec<u8>, size_at: usize, expected: u64) -> Result<Slots> {
+    write_id(bytes, VOID);
+    write_size(bytes, ROOM as u64, 3);
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&expected.to_le_bytes());
+    let slots = Slots { base: bytes.len(), expected, size_at };
+    bytes.resize(bytes.len() + 2 * SLOT, 0);
+    if bytes.len() > LIMIT {
+        return Err(invalid("front matter exceeds recovery scan limit"));
+    }
+    Ok(slots)
 }
 
 /// First output bytes and corresponding source cursor. Continue with [batch].
@@ -52,15 +111,7 @@ pub fn prepare(prefix: &[u8], total: u64) -> Result<Header> {
     let mut tracks = false;
     for item in Children::new(segment.data) {
         if item.id == CLUSTER && info && tracks && !item.unknown_size {
-            write_id(&mut bytes, VOID);
-            write_size(&mut bytes, ROOM as u64, 3);
-            bytes.extend_from_slice(MAGIC);
-            bytes.extend_from_slice(&expected.to_le_bytes());
-            let slots = Slots { base: bytes.len(), expected, size_at };
-            bytes.resize(bytes.len() + 2 * SLOT, 0);
-            if bytes.len() > LIMIT {
-                return Err(invalid("front matter exceeds recovery scan limit"));
-            }
+            let slots = reserve(&mut bytes, size_at, expected)?;
             return Ok(Header { bytes, consumed: start + item.offset, slots });
         }
         if item.truncated || item.unknown_size || item.id == CLUSTER {
@@ -146,7 +197,7 @@ impl Slots {
     /// After validating a complete checkpoint, set the finite Segment size
     /// required by the indexed copy path. Safe to repeat if copying fails.
     pub fn seal(self, file: &mut File) -> Result<()> {
-        if file.metadata()?.len() != self.expected {
+        if self.expected == 0 || file.metadata()?.len() != self.expected {
             return Err(invalid("cannot seal incomplete Segment"));
         }
         let mut size = Vec::new();
@@ -162,7 +213,7 @@ impl Slots {
     /// Leaves the cursor ready to append.
     pub fn hash_prefix(self, file: &mut File, end: u64) -> Result<blake3::Hasher> {
         let start = self.range().end as u64;
-        if end < start || end > self.expected || end > file.metadata()?.len() {
+        if end < start || (self.expected != 0 && end > self.expected) || end > file.metadata()?.len() {
             return Err(invalid("invalid prefix length"));
         }
         file.rewind()?;
@@ -215,7 +266,7 @@ impl Slots {
             .ok_or_else(|| invalid("missing recovery Void"))?;
         let base = seg.offset + seg.header_len + slot.offset + slot.header_len + MAGIC.len() + 8;
         let expected = u64::from_le_bytes(slot.data[MAGIC.len()..MAGIC.len() + 8].try_into().map_err(|_| invalid("bad length"))?);
-        if expected < (base + 2 * SLOT) as u64 || expected - size_at as u64 - 8 >= (1 << 56) - 1 {
+        if expected != 0 && (expected < (base + 2 * SLOT) as u64 || expected - size_at as u64 - 8 >= (1 << 56) - 1) {
             return Err(invalid("invalid expected length"));
         }
         let (generation, payload) = slot.data[MAGIC.len() + 8..]
@@ -252,6 +303,38 @@ mod tests {
             writer.write_frame(0, i * 40_000_000, true, &[1; 32], None).unwrap()
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn mux_reopens_at_a_packet_boundary() {
+        let bytes = fixture();
+        let mut input = super::super::Demuxer::from_slice(&bytes).unwrap();
+        let mut mux = Mux::new(&[&input.tracks()[0]]).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(mux.header()).unwrap();
+        for _ in 0..3 {
+            mux.push(0, &input.next_packet().unwrap().unwrap()).unwrap();
+        }
+        file.write_all(&mux.drain().unwrap()).unwrap();
+        assert!(mux.drain().unwrap().is_empty());
+        let end = file.stream_position().unwrap();
+        mux.slots().publish(&mut file, 1, b"cursor").unwrap();
+        assert!(mux.slots().seal(&mut file).is_err());
+        let (slots, _, _) = Slots::recover(&mut file).unwrap();
+        slots.hash_prefix(&mut file, end).unwrap();
+        let mut resumed = Mux::new(&[&input.tracks()[0]]).unwrap();
+        assert_eq!(resumed.header(), mux.header());
+        for packet in input {
+            resumed.push(0, &packet.unwrap()).unwrap();
+        }
+        file.write_all(&resumed.drain().unwrap()).unwrap();
+        let mut reader = super::super::Demuxer::new(file).unwrap();
+        let packets = reader.by_ref().take(4).collect::<Result<Vec<_>>>().unwrap();
+        let cursor = reader.cluster_offset().unwrap();
+        assert!(reader.restart_cluster(cursor + 1).is_err());
+        reader.restart_cluster(cursor).unwrap();
+        assert_eq!(reader.next_packet().unwrap().as_ref(), packets.last());
+        assert_eq!(reader.collect::<Result<Vec<_>>>().unwrap().len(), 4);
     }
 
     #[test]

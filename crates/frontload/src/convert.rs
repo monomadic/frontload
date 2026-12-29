@@ -36,6 +36,7 @@ use crate::subtitles::{self, Format};
 use crate::tags::{self, Change, Names, Scope, System, Value};
 
 mod restore;
+pub(crate) use restore::spec_of;
 use restore::Manifest;
 
 /// The container to write.

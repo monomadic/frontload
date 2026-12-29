@@ -1106,3 +1106,52 @@ mod tests {
         assert_eq!(got, vec![(0, 0, None, 0), (10_000_000, 1, None, 10), (20_000_000, 0, Some(7_300_000), 20), (30_000_000, 0, None, 30),]);
     }
 }
+
+/// Bounded progressive muxer. Write the header once, then append each
+/// drained batch in order. The Segment stays open and has no duration or
+/// index until finalised separately. Timestamps are absolute across drains.
+pub struct ClusterWriter {
+    inner: MkvWriter<std::io::Cursor<Vec<u8>>>,
+    header_len: usize,
+}
+
+impl ClusterWriter {
+    /// Start a new stream, or regenerate the header to check compatibility
+    /// before appending at a previously drained cluster boundary.
+    pub fn new(tracks: Vec<TrackSpec>, opts: MuxOptions) -> Result<Self> {
+        let inner = MkvWriter::new(std::io::Cursor::new(Vec::new()), tracks, opts)?;
+        let header_len = inner.w.get_ref().len();
+        Ok(Self { inner, header_len })
+    }
+
+    /// Initial EBML and Segment header including Info, Tracks and padding.
+    pub fn header(&self) -> &[u8] {
+        &self.inner.w.get_ref()[..self.header_len]
+    }
+
+    /// Preserve packet order within each input track. The destination
+    /// track index is independent of the packet's source track number.
+    pub fn push(&mut self, track: usize, packet: &super::Packet) -> Result<()> {
+        if packet.invisible || packet.discardable {
+            return Err(Error::Unsupported("invisible or discardable packet flags".into()));
+        }
+        self.inner.write_frame_inner(
+            track,
+            packet.pts_ns,
+            packet.keyframe,
+            &packet.data,
+            (packet.duration_ns != 0).then_some(packet.duration_ns),
+            packet.discard_padding_ns,
+        )
+    }
+
+    /// Return only whole Clusters. No pending lace or uncommitted frame
+    /// survives a successful drain. The final index is rebuilt from media.
+    pub fn drain(&mut self) -> Result<Vec<u8>> {
+        self.inner.flush_cluster()?;
+        let data = self.inner.w.get_mut().split_off(self.header_len);
+        self.inner.w.set_position(self.header_len as u64);
+        self.inner.cues.clear();
+        Ok(data)
+    }
+}
