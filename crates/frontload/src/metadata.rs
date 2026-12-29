@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 mod diff;
 mod matroska;
+mod movie;
 mod snapshot;
 pub mod tagform;
 pub use diff::{Annotation, Diff, Difference, Inventory, Record, Span, diff};

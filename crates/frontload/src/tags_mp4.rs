@@ -28,12 +28,21 @@ pub(super) fn read(path: &Path) -> Result<Tags> {
     Ok(read_movie(path, false)?.0)
 }
 
-/// Also signal file-level information outside the ordinary text projection.
-pub(crate) fn read_movie(path: &Path, snapshot: bool) -> Result<(Tags, bool)> {
-    let mut special = false;
+/// File-wide observations collected during the same box walk. Duplicate
+/// tables stay readable, but an editor cannot guess which one to change.
+#[derive(Default)]
+pub(crate) struct MovieInfo {
+    pub special: bool,
+    pub ambiguous: bool,
+}
+
+pub(crate) fn read_movie(path: &Path, snapshot: bool) -> Result<(Tags, MovieInfo)> {
+    let mut info = MovieInfo::default();
     let mut f = File::open(path)?;
     let tops = top_level(&mut f)?;
-    if snapshot && !tops.iter().any(|t| &t.kind == b"moov") {
+    let movies = tops.iter().filter(|t| &t.kind == b"moov").count();
+    info.ambiguous = movies > 1;
+    if snapshot && movies == 0 {
         return malformed("missing movie box");
     }
     let family = family(&mut f, &tops)?;
@@ -46,7 +55,7 @@ pub(crate) fn read_movie(path: &Path, snapshot: bool) -> Result<(Tags, bool)> {
             b"moov" => {
                 let raw = read_at(&mut f, t.offset, t.size)?;
                 let (_, hl, _) = header(&raw, t.size)?;
-                special |= read_moov(&raw[hl..], &mut tags)?;
+                read_moov(&raw[hl..], &mut tags, &mut info)?;
             }
             b"uuid" if t.size >= 24 && read_at(&mut f, t.offset + 8, 16)? == XMP_UUID => {
                 let raw = read_at(&mut f, t.offset, t.size)?;
@@ -56,33 +65,32 @@ pub(crate) fn read_movie(path: &Path, snapshot: bool) -> Result<(Tags, bool)> {
             _ => {}
         }
     }
-    Ok((Tags { family, tags }, special))
+    Ok((Tags { family, tags }, info))
 }
 
 fn tag(system: System, scope: Scope, key: &str, value: Value, language: Option<String>, raw: Vec<u8>) -> Tag {
     Tag { system, scope, key: key.to_string(), value, language, nested: Vec::new(), raw }
 }
 
-fn read_moov(body: &[u8], out: &mut Vec<Tag>) -> Result<bool> {
-    let mut special = false;
+fn read_moov(body: &[u8], out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()> {
     for b in parse(body)? {
         match &b.kind {
             b"mvhd" => {
                 // ffprobe contributes a nonzero movie creation time to format_tags.
                 let p = b.payload();
                 let end = if p.first() == Some(&1) { 12 } else { 8 };
-                special |= p.get(4..end).is_none_or(|t| t.iter().any(|b| *b != 0));
+                info.special |= p.get(4..end).is_none_or(|t| t.iter().any(|b| *b != 0));
             }
-            b"udta" => special |= read_udta(b.payload(), Scope::File, out)?,
-            b"meta" => read_meta(&b, Scope::File, out)?,
+            b"udta" => read_udta(b.payload(), Scope::File, out, info)?,
+            b"meta" => read_meta(&b, Scope::File, out, info)?,
             b"trak" => {
                 let scope = Scope::Track(track_id(&b).unwrap_or(0));
                 for k in parse(b.payload())? {
                     match &k.kind {
                         b"udta" => {
-                            read_udta(k.payload(), scope, out)?;
+                            read_udta(k.payload(), scope, out, info)?;
                         }
-                        b"meta" => read_meta(&k, scope, out)?,
+                        b"meta" => read_meta(&k, scope, out, info)?,
                         _ => {}
                     }
                 }
@@ -90,14 +98,13 @@ fn read_moov(body: &[u8], out: &mut Vec<Tag>) -> Result<bool> {
             _ => {}
         }
     }
-    Ok(special)
+    Ok(())
 }
 
-fn read_udta(p: &[u8], scope: Scope, out: &mut Vec<Tag>) -> Result<bool> {
-    let mut special = false;
+fn read_udta(p: &[u8], scope: Scope, out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()> {
     for b in parse(p)? {
         if &b.kind == b"meta" {
-            read_meta(&b, scope, out)?;
+            read_meta(&b, scope, out, info)?;
         } else if &b.kind == b"XMP_" {
             let packet = String::from_utf8_lossy(b.payload()).into_owned();
             out.push(tag(System::Xmp, scope, "XMP_", Value::Text(packet), None, b.raw.clone()));
@@ -112,10 +119,10 @@ fn read_udta(p: &[u8], scope: Scope, out: &mut Vec<Tag>) -> Result<bool> {
                 None => out.push(tag(System::Udta, scope, &key, Value::Binary(b.payload().to_vec()), None, b.raw.clone())),
             }
         } else if !matches!(&b.kind, b"free" | b"skip") {
-            special = true;
+            info.special |= scope == Scope::File;
         }
     }
-    Ok(special)
+    Ok(())
 }
 
 /// A QuickTime text item: one or more of (length, language, text).
@@ -142,9 +149,14 @@ fn language(code: u16) -> Option<String> {
     }
 }
 
-fn read_meta(meta: &Bx, scope: Scope, out: &mut Vec<Tag>) -> Result<()> {
+fn read_meta(meta: &Bx, scope: Scope, out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()> {
     let p = meta.payload();
     let kids = parse(p.get(meta_prefix(p)..).unwrap_or_default())?;
+    if scope == Scope::File {
+        for kind in [b"hdlr", b"keys", b"ilst"] {
+            info.ambiguous |= kids.iter().filter(|k| &k.kind == kind).nth(1).is_some();
+        }
+    }
     match &handler(meta).unwrap_or_default() {
         b"mdir" => {
             if let Some(ilst) = kids.iter().find(|k| &k.kind == b"ilst") {
@@ -153,6 +165,10 @@ fn read_meta(meta: &Bx, scope: Scope, out: &mut Vec<Tag>) -> Result<()> {
         }
         b"mdta" => {
             let keys = kids.iter().find(|k| &k.kind == b"keys").map(|k| mdta_keys(k.payload())).transpose()?.unwrap_or_default();
+            if scope == Scope::File {
+                let mut seen = std::collections::HashSet::new();
+                info.ambiguous |= keys.iter().any(|key| !seen.insert(key));
+            }
             if let Some(ilst) = kids.iter().find(|k| &k.kind == b"ilst") {
                 read_ilst(ilst.payload(), Some(&keys), scope, out)?;
             }

@@ -101,7 +101,10 @@ impl Snapshot {
             let (tags, hints) = tags::mp4::read_movie(path, true)?;
             let (mut atoms, special) = movie(&tags);
             let xmp = if let Some(reader) = provider {
-                if hints || special {
+                if hints.ambiguous || conflicting_items(&tags) {
+                    source.read_only = Some("ambiguous movie metadata, resolve duplicate boxes or keys before editing".into());
+                }
+                if hints.special || special || hints.ambiguous {
                     atoms = reader.format_tags(path)?;
                 }
                 let mut properties = reader.xmp(path)?;
@@ -136,6 +139,27 @@ fn matroska<'a>(raw: &[fastmkv::TagsAt], title: Option<String>, globals: impl It
         atoms.insert("title".into(), Value::text(title));
     }
     (tags::from_mkv_tags(raw), atoms, xmp)
+}
+
+// A file can contain both Apple's and ffmpeg's meta boxes. The same
+// stored value at different key indexes is harmless. Differing payloads
+// have no authoritative winner. Track-local values are independent.
+fn conflicting_items(tags: &Tags) -> bool {
+    let mut seen = std::collections::HashMap::new();
+    let mut packet = false;
+    for t in tags.tags.iter().filter(|t| t.scope == Scope::File) {
+        match t.system {
+            System::Xmp if std::mem::replace(&mut packet, true) => return true,
+            System::Mdta | System::Ilst => {
+                let payload = t.raw.get(8..).unwrap_or_default();
+                if seen.insert((t.system, t.key.to_ascii_lowercase()), payload).is_some_and(|v| v != payload) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn movie(tags: &Tags) -> (Values, bool) {

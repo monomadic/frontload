@@ -665,3 +665,40 @@ fn sealed_progressive_storage_is_not_tag_padding() {
     assert!(Snapshot::read(&path, None).unwrap_err().to_string().contains("progressive"));
     assert_eq!(std::fs::read(&path).unwrap(), sealed);
 }
+
+#[test]
+fn movie_preview_protects_precise_coordinates_and_conflicting_keys() {
+    use frontload::metadata::{
+        Values,
+        tagform::{MovieEdit, MovieRoute, Provider, RewriteReason, Snapshot},
+    };
+    struct Reader;
+    impl Provider for Reader {
+        fn xmp(&self, _: &Path) -> Result<Values, frontload::Cause> {
+            Ok(Values::new())
+        }
+        fn format_tags(&self, _: &Path) -> Result<Values, frontload::Cause> {
+            Ok(Values::new())
+        }
+    }
+    let path = temp("movie-preview.mp4");
+    roomy(&path, Brand::Mp4);
+    let key = "com.apple.quicktime.location.ISO6709";
+    tags::write(&path, &[text(System::Mdta, key, "+12.345-123.456/"), text(System::Mdta, "first", "a"), text(System::Mdta, "other", "b")]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let snapshot = Snapshot::read(&path, Some(&Reader)).unwrap();
+    let edits = [(key.into(), "+12.34500-123.45600+004.0/".into())];
+    let mut request =
+        MovieEdit { existing: &snapshot.atoms, atoms: &edits, has_xmp: false, edits_xmp: false, move_index: false, can_update: |_| true };
+    assert_eq!(snapshot.source.preview_movie(&path, &request).unwrap(), MovieRoute::Rewrite { adds_key: false });
+    request.edits_xmp = true;
+    assert_eq!(request.route(false), MovieRoute::Remux { reason: RewriteReason::UnsupportedKey, restore_xmp: true });
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let mut duplicate = before;
+    let at = duplicate.windows(9).position(|w| w == b"mdtaother").unwrap();
+    duplicate[at + 4..at + 9].copy_from_slice(b"first");
+    std::fs::write(&path, &duplicate).unwrap();
+    let s = Snapshot::read(&path, Some(&Reader)).unwrap();
+    assert!(s.source.preview_movie(&path, &request).unwrap_err().to_string().contains("ambiguous"));
+    assert_eq!(std::fs::read(&path).unwrap(), duplicate);
+}
