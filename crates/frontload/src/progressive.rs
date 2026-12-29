@@ -3,6 +3,8 @@
 //! [prepare] preserves existing Clusters. [Mux] creates new Clusters from
 //! independently timed tracks. Both paths leave the Segment
 //! length unknown until sealed. Checkpoints occupy a dedicated Void, so don't edit partials.
+#[path = "progressive/pages.rs"]
+pub mod pages;
 use super::{Error, Result};
 use frontload_containers::matroska::{
     ebml::{Children, read_size, write_id, write_size, write_unknown_size},
@@ -35,17 +37,31 @@ pub struct Mux {
 impl Mux {
     /// Build the output track descriptions from readable Matroska inputs.
     pub fn new(tracks: &[&super::Track]) -> Result<Self> {
+        Self::with_scale(tracks, super::MuxOptions::default().timestamp_scale)
+    }
+
+    /// Preserve the source clock when repackaging an interrupted encode.
+    pub fn with_scale(tracks: &[&super::Track], timestamp_scale: u64) -> Result<Self> {
         if tracks.iter().any(|t| !t.frames_readable()) {
             return Err(Error::Unsupported("unreadable track encoding".into()));
         }
         let specs = tracks.iter().map(|t| crate::convert::spec_of(t)).collect();
-        Self::from_specs(specs)
+        Self::from_specs_with_scale(specs, timestamp_scale)
     }
 
     /// Start an open-ended mux directly from encoder track descriptions.
     /// Supply the same codec private data, timing and track order on restart.
     pub fn from_specs(specs: Vec<super::TrackSpec>) -> Result<Self> {
-        let opts = super::MuxOptions { writing_app: "frontload".into(), reserve_bytes: super::DEFAULT_TAG_ROOM, ..Default::default() };
+        Self::from_specs_with_scale(specs, super::MuxOptions::default().timestamp_scale)
+    }
+
+    /// Use the encoder's clock in nanoseconds per tick.
+    pub fn from_specs_with_scale(specs: Vec<super::TrackSpec>, timestamp_scale: u64) -> Result<Self> {
+        if timestamp_scale == 0 || timestamp_scale > 1_000_000_000 {
+            return Err(invalid("invalid mux timestamp scale"));
+        }
+        let opts =
+            super::MuxOptions { timestamp_scale, writing_app: "frontload".into(), reserve_bytes: super::DEFAULT_TAG_ROOM, ..Default::default() };
         let writer = frontload_containers::matroska::ClusterWriter::new(specs, opts)?;
         let mut header = writer.header().to_vec();
         let size_at = Children::new(&header).nth(1).ok_or_else(|| invalid("missing Segment"))?.offset + 4;

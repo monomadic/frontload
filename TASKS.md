@@ -74,7 +74,8 @@
 
 - [x] Extract container-independent dual-slot checksums, generation selection and durable publication into `recovery`. Preserve raw FLPART01 payloads. Add a bounded FLRECOV1 envelope carrying owner, schema, committed byte boundary, BLAKE3 prefix digest and opaque application state.
 - [x] Start `mkv::progressive::Mux` from encoder track specifications. Publish portable checkpoints, verify a copied prefix and return rolling hash state at the safe append boundary. Test torn records, corruption, unknown versions and capacity limits.
-- [ ] Add bounded, checksummed in-file storage for larger recipes and append-only frame maps. Validate offsets, lengths and chain depth before allocating. Flush referenced data before publishing either slot. Test multi-hour VFR jobs and interrupted compaction.
+- [x] Add bounded, checksummed in-file pages for larger recipes and append-only frame maps. Validate offsets, lengths and chain depth before allocating. Check torn appends and corrupted records. Preserve encoder timestamp scale when repackaging.
+- [ ] Test multi-hour VFR jobs and interrupted compaction. Define compaction and retention limits before enabling automatic writes.
 - [ ] Expose a cheap read-only probe for incomplete files, owner, schema, progress and playable time. Keep prefix verification explicit for long files on network drives. Reject unsafe edits while a checkpoint is active.
 - [ ] Integrate Abner task 42 and migrate yt-download writers with legacy v2/v3 readers. Keep application recipes and source validation outside Frontload. Test cross-application detection, owner/schema mismatch, competing writers, source relinking and recovery on a second Mac.
 - [ ] Retire transient records only after successful finalisation. Preserve permanent integrity and provenance separately. Evaluate MOV/MP4 recovery storage after the MKV pilot.
