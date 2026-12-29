@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::{fs, io};
 
+use frontload::metadata::{Value, tagform::Snapshot};
 use frontload::mkv::edit::{self, ebml};
 use frontload::repair::{self, Class, Options};
 use frontload::tags::{self, Names, Scope, System};
@@ -90,9 +91,27 @@ fn readable_tail(dir: &Path) {
     let cues = elements.iter().find(|e| e.id == ebml::CUES).unwrap();
     assert!(elements.iter().any(|e| e.id == ebml::TAGS && e.offset >= cues.end()));
     let mut bytes = fs::read(&src).unwrap();
+    // Hide the index from the quick reader without moving the appended
+    // tags. The full walk still has to find the actual file-wide values.
+    let unlisted = dir.join("unlisted.mkv");
+    let mut tail = bytes.clone();
+    for index in elements.iter().filter(|e| e.id == ebml::SEEK_HEAD) {
+        tail[index.offset as usize..index.end() as usize].copy_from_slice(&ebml::void(index.end() - index.offset).unwrap());
+    }
+    fs::write(&unlisted, tail).unwrap();
+    assert_eq!(edit::read(&unlisted).unwrap().get("QUALITY"), None);
+    let full = Snapshot::read(&unlisted, None).unwrap();
+    assert_eq!(full.atoms["quality"], Value::text("5"));
+    assert!(!full.atoms.contains_key("duration"));
+    assert!(full.source.read_only().is_none());
+
     bytes[cues.offset as usize] = 0;
     fs::write(&src, &bytes).unwrap();
 
+    let partial = Snapshot::read(&src, None).unwrap();
+    assert!(partial.source.read_only().is_some());
+    assert_eq!(partial.atoms["quality"], Value::text("5"));
+    assert!(partial.source.records(&src).unwrap().incomplete.is_some());
     let before = tags::read(&src).unwrap();
     assert!(before.tags.iter().any(|t| t.key == "ENCODER" && t.scope == Scope::File));
     assert!(before.tags.iter().any(|t| t.key == "DURATION" && matches!(t.scope, Scope::Track(_))));

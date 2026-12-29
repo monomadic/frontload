@@ -131,10 +131,12 @@ pub fn diff(left: &Path, right: &Path) -> Result<Diff> {
     Ok(Diff { differences, incomplete: [a.incomplete, b.incomplete] })
 }
 
-#[derive(Default)]
-struct Inventory {
-    records: BTreeMap<String, Record>,
-    incomplete: Option<String>,
+/// Exact metadata records, keyed by path, scope and occurrence.
+#[derive(Debug, Default)]
+pub struct Inventory {
+    pub records: BTreeMap<String, Record>,
+    /// A partial walk cannot establish that an absent record is missing.
+    pub incomplete: Option<String>,
 }
 
 fn malformed(e: impl Into<crate::Cause>) -> Error {
@@ -142,7 +144,7 @@ fn malformed(e: impl Into<crate::Cause>) -> Error {
 }
 
 impl Inventory {
-    fn read(path: &Path) -> Result<Self> {
+    pub(super) fn read(path: &Path) -> Result<Self> {
         let mut file = File::open(path)?;
         let mut inv = Self::default();
         if crate::probe::sniff(&mut file).map_err(malformed)? {

@@ -55,15 +55,18 @@ pub struct Plan {
     pub remaining_reserve: u64,
     pub warnings: Vec<String>,
     path: PathBuf,
-    identity: [u64; 5],
+    identity: Identity,
     changes: Changes,
     extra: Option<Matroska>,
     presentation: Option<Edit>,
 }
 
-fn identity(path: &Path) -> Result<[u64; 5]> {
+// Include change time because a metadata writer may restore mtime.
+pub(crate) type Identity = [u64; 7];
+
+pub(crate) fn identity(path: &Path) -> Result<Identity> {
     let m = fs::metadata(path)?;
-    Ok([m.dev(), m.ino(), m.len(), m.mtime() as u64, m.mtime_nsec() as u64])
+    Ok([m.dev(), m.ino(), m.len(), m.mtime() as u64, m.mtime_nsec() as u64, m.ctime() as u64, m.ctime_nsec() as u64])
 }
 
 impl Changes {

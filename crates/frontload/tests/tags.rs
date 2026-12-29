@@ -466,3 +466,105 @@ fn repeated_metadata_names_do_not_hide_one_changed_record() {
     assert_eq!(d.left.as_ref().unwrap().annotation().unwrap().value.as_deref(), Some("second"));
     assert_eq!(d.right.as_ref().unwrap().annotation().unwrap().value.as_deref(), Some("Second"));
 }
+
+#[test]
+fn snapshot_keeps_typed_values_duplicate_spelling_and_namespace() {
+    use frontload::metadata::{Value as Row, tagform::Snapshot};
+    let path = temp("snapshot.mp4");
+    roomy(&path, Brand::Mp4);
+    tags::write(
+        &path,
+        &[
+            text(System::Ilst, "©nam", "From iTunes"),
+            text(System::Udta, "©ART", "From user data"),
+            text(System::Mdta, "Note", "one"),
+            text(System::Mdta, "Else", "two"),
+            set(System::Mdta, "Stars", Value::Integer(5)),
+        ],
+    )
+    .unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(8).position(|w| w == b"mdtaElse").unwrap();
+    bytes[at..at + 8].copy_from_slice(b"testNote");
+    std::fs::write(&path, &bytes).unwrap();
+    let snap = Snapshot::read(&path, None).unwrap();
+    assert!(snap.xmp.is_none() && snap.source.read_only().is_some());
+    assert_eq!(snap.atoms["title"], Row::text("From iTunes"));
+    assert_eq!(snap.atoms["artist"], Row::text("From user data"));
+    assert_eq!(snap.atoms["stars"], Row::text("5"));
+    assert!(snap.tags.tags.iter().any(|t| t.key == "Stars" && t.value == Value::Integer(5)));
+    assert_eq!(snap.tags.tags.iter().filter(|t| t.key == "Note").count(), 2);
+    let records = snap.source.records(&path).unwrap().records;
+    let namespaces: Vec<_> = records.values().filter_map(|r| r.context.as_ref()?.bytes.get(4..)).filter(|b| b.ends_with(b"Note")).collect();
+    assert_eq!(namespaces, [b"mdtaNote", b"testNote"]);
+    // A same-size replacement with the old timestamp is still a different file.
+    let replacement = temp("snapshot-replaced.mp4");
+    std::fs::copy(&path, &replacement).unwrap();
+    std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(std::fs::metadata(&path).unwrap().modified().unwrap()).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    assert!(snap.source.records(&path).is_err());
+}
+
+#[test]
+fn snapshot_distinguishes_empty_failed_and_stale_property_reads() {
+    use frontload::{
+        Cause,
+        metadata::{
+            Values,
+            tagform::{Provider, Snapshot},
+        },
+    };
+    enum Reader {
+        Empty,
+        Fail,
+        Replace,
+    }
+    impl Provider for Reader {
+        fn xmp(&self, path: &Path) -> Result<Values, Cause> {
+            match self {
+                Self::Empty => (),
+                Self::Fail => return Err("cannot read XMP".into()),
+                Self::Replace => std::fs::write(path, b"changed")?,
+            }
+            Ok(Values::new())
+        }
+        fn format_tags(&self, _: &Path) -> Result<Values, Cause> {
+            panic!("ordinary mdta must be read natively")
+        }
+    }
+    let path = temp("properties.mp4");
+    roomy(&path, Brand::Mp4);
+    tags::write(&path, &[text(System::Mdta, "Custom", "Value")]).unwrap();
+    let s = Snapshot::read(&path, Some(&Reader::Empty)).unwrap();
+    assert!(s.source.read_only().is_none());
+    assert_eq!(s.atoms["custom"], frontload::metadata::Value::text("Value"));
+    assert_eq!(s.xmp, Some(Values::new()));
+    assert_eq!(Snapshot::read(&path, Some(&Reader::Fail)).unwrap_err().to_string(), "cannot read XMP");
+    assert!(Snapshot::read(&path, Some(&Reader::Replace)).unwrap_err().to_string().contains("changed"));
+}
+
+#[test]
+fn snapshot_projects_only_global_matroska_names_and_prefers_info() {
+    use frontload::{
+        edit::{Changes, Matroska},
+        metadata::{Value as Row, tagform::Snapshot},
+    };
+    let path = temp("matroska-with-movie-extension.mp4");
+    mkv_file(&path);
+    let mut changes = Changes::default();
+    for (name, value) in
+        [("Title", "fallback"), ("LOCATION_CITY", "Lisbon"), ("PRESERVED_NAME", "source.mov"), ("ARTIST", "first"), ("artist", "last")]
+    {
+        changes.tags.push(text(System::Matroska, name, value));
+    }
+    changes.plan(&path).unwrap().apply().unwrap();
+    let s = Snapshot::read(&path, None).unwrap();
+    assert_eq!(s.atoms["title"], Row::text("fallback"));
+    assert_eq!(s.atoms["artist"], Row::text("last"));
+    assert!(!s.atoms.contains_key("location_city"));
+    let xmp = s.xmp.unwrap();
+    assert_eq!(xmp["XMP-iptcExt:LocationCreatedCity"], Row::text("Lisbon"));
+    assert_eq!(xmp["XMP-xmpMM:PreservedFileName"], Row::text("source.mov"));
+    Changes::default().plan_matroska(&path, Matroska { title: Some(Some("preferred".into())), rotation: None }).unwrap().apply().unwrap();
+    assert_eq!(Snapshot::read(&path, None).unwrap().atoms["title"], Row::text("preferred"));
+}

@@ -326,8 +326,12 @@ impl Names {
 
 fn read_mkv(path: &Path) -> Result<Tags> {
     let md = fastmkv::read(path).map_err(|e| Error::Malformed(e.into()))?;
+    Ok(from_mkv_tags(&md.tags))
+}
+
+pub(crate) fn from_mkv_tags(raw: &[fastmkv::TagsAt]) -> Tags {
     let mut tags = Vec::new();
-    for at in &md.tags {
+    for at in raw {
         for tag in at.tags.tags() {
             let scope = match tag.targets() {
                 None => Scope::File,
@@ -345,7 +349,7 @@ fn read_mkv(path: &Path) -> Result<Tags> {
             }
         }
     }
-    Ok(Tags { family: Family::Matroska, tags })
+    Tags { family: Family::Matroska, tags }
 }
 
 fn simple(s: &fastmkv::SimpleTag, scope: Scope) -> Tag {
