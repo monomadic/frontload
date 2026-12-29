@@ -1,9 +1,9 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M4 complete.** Frontload reads metadata, maps fields and previews
-edits. Tagform uses the shared profile for the form, JSON output, `clone`
-and the metadata part of `convert`. The existing Tagform writers still
-publish edits. M5 covers transactional writes and raw restoration.
+**M1–M5 complete.** Frontload reads, compares and restores metadata and
+verifies staged edits. Tagform retains its single ExifTool in-place route
+for inode and extended attribute preservation. M6 covers field selection
+for cloning and conversion mapping.
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
@@ -255,6 +255,40 @@ XMP processing, verification failures and recovery. Confirm original or
 recoverable state, no leaked temporary output and no automatic retry through
 another writer. Exercise Tagform queue edits, failures and rename-after-success
 offscreen before enabling each route.
+
+### M5 results
+
+[Frontload `7c48ae3`](https://github.com/monomadic/frontload/commit/7c48ae374e8791261a5f55aac2905db0a9289753)
+and [Tagform `8541d48`](https://github.com/monomadic/tagform/commit/8541d486e650614c09fd5803ed33acd6e419d15f)
+were tested together. Both checklists record the switch.
+
+* `repair::repair` requires a complete byte match. `repair::stage` keeps a
+  checked copy private for review. The broken-Cues fixture lost eight
+  records despite retaining all 24 packets. Restoring the file group left
+  three track records. Restoring those left zero differences. The partial
+  scan warning still required explicit acceptance. The intact reference
+  matched exactly and a repeat produced no edit.
+* `tagform restore` uses the same engine on an existing Matroska copy.
+  Select whole Tag groups or the Info title. Missing UIDs, unsupported
+  references, stale durations and destination-only records inside a
+  replacement group abort the operation. Movie repairs support review.
+  Raw restoration is limited to Matroska.
+* Frontload stages the MKV and native movie rewrites and checks the final
+  provider output, including remuxes. Tagform still invokes FFmpeg and
+  ExifTool. The single in-place ExifTool command holds the editor lock
+  and retains its original mid-write failure exposure.
+* Tests exercised changing a source before publication, competing output,
+  journal recovery after interruptions, provider failure, changed packets,
+  cover art loss, a synthetic MOV timed track, vendor UUID, unrelated XMP,
+  mode, mtime and macOS extended attributes. Low space was simulated at
+  preflight. No physical full-volume or real phone recording test was run.
+* Frontload passed 121 tests with one ignored. Clippy reported the same
+  existing presentation and trim diagnostics as before M5. Tagform passed
+  formatting, strict Clippy and 369 tests including the citation check,
+  with one ignored. The 25-field CLI replay and six earlier offscreen PNGs
+  matched. Two additional screens showed both jobs renamed using the
+  committed tags, then one success and one stale-file refusal in a separate
+  queue. The replay exposed a relative-path rename reporting error, now fixed.
 
 ## M6 — Move clone and conversion mapping
 
