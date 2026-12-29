@@ -1,0 +1,178 @@
+# Moving Tagform metadata handling into Frontload
+
+**Proposed · M1–M7 open.** Frontload will own the mapping between logical fields
+and stored metadata. Tagform will use that mapping for the form, JSON output,
+`clone` and the metadata part of `convert`. Each file gets one write plan and
+one owner responsible for publishing it.
+
+Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
+[Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
+Work in stage order. For each stage, land the library changes first, pin the
+tested Frontload revision in Tagform, then record both commits and the
+comparison results before advancing. M1 captures the baseline before any switch.
+
+## Why a field layer is needed
+
+Two generated files exposed different answers at Tagform `d9c3704` and
+Frontload `4a2c2e7`. Keep these as regression cases.
+
+| Input and operation | Observed with Frontload `tags::set_common` | Required through the shared field API |
+| --- | --- | --- |
+| MKV with only `Info/Title`, then change title | Common lookup initially found no title. Setting one added a `TITLE` tag alongside the old segment title. | Read the segment title first. Change it and remove competing global title spellings together. |
+| MP4 with different `mdta` and XMP titles, then change title | Only the atom changed. Tagform still showed the old XMP title. | Show the disagreement, prefer nonempty XMP and update or clear both copies together. |
+
+Frontload already includes Tagform's native writer in `crates/mp4tags` and
+fastmkv in `crates/fastmkv`. Reuse those implementations and the transaction
+machinery in [edit.rs](crates/frontload/src/edit.rs). Keep the existing
+[raw tag API](crates/frontload/src/tags.rs) and its common-name defaults
+compatible for current callers. Adoption by Switchblade and Abner is separate.
+
+## Ownership and proposed API
+
+| Frontload, under `frontload::metadata` | Tagform |
+| --- | --- |
+| Stable field IDs, value shapes, ordered aliases, target keys, validation and normalisation | Labels, controls, row order, profile visibility, configured choices and formatting |
+| File snapshot, identity, source values, disputes, custom keys and edit eligibility | Selection, mixed values, merge, backfill, undo, imports, geocoding and renaming |
+| Edit expansion, conflict detection, clone selection by ID, conversion mapping and verification | CLI parsing, label-to-ID lookup, exit codes, confirmation, queue and progress display |
+
+Use an explicit Tagform profile so a caller choosing a generic comment or album
+never inherits the URL or Channel rules accidentally. Keep presentation details
+out of the library. The following operations describe the intended contract.
+
+1. `read` returns a snapshot with provenance and a distinction between absent,
+   unreadable and incomplete metadata. Retain raw types and scope alongside
+   logical text and lists. An incomplete snapshot cannot authorize a write.
+2. `preview` takes the snapshot, explicit set/clear operations and layout
+   preference. Return changed keys, conflicts, method, reason, warnings,
+   estimated bytes and remaining reserve. Omitted fields stay untouched.
+3. `apply` validates the confirmed preview against the source under the writer
+   lock. Return a fresh snapshot or a structured failure. A changed file,
+   changed write method or changed loss report requires review.
+4. `clone` and conversion mapping derive edits and any loss report from a
+   snapshot. They share the same field rules and verification as manual edits.
+
+## M1 — Establish the baseline
+
+Record exact revisions, tool versions and fixture commands. Start with
+[Tagform's generated fixtures](https://github.com/monomadic/tagform/blob/main/src/tags/fixtures.rs)
+and Frontload's tag, conversion and verification tests. Capture the 25 fields
+from `--print-schema`, single and mixed `--print-json`, clone dry runs and
+conversion refusals. Compare semantic JSON after normalising temporary paths.
+Record expected differences explicitly. Include the two failures above.
+
+Use independent ffprobe and ExifTool reads alongside raw container assertions.
+Use generated files and disposable copies only. Keep Tagform's real-media
+mutation scripts out of unattended runs. Save a fresh offscreen form, mixed
+selection and write preview using Tagform's pseudo-terminal harness.
+
+## M2 — Share the schema and pure field rules
+
+Split storage definitions from `src/model/schema.rs`. Join Tagform's display
+definitions by stable ID and assert one display definition per field. Move
+the logical values from `src/model/value.rs` and the pure lookup, dispute and
+key expansion rules from `src/tags/{probe,plan}.rs` into Frontload. First run
+them over Tagform's existing reader output so changes in I/O are isolated.
+
+Test list splitting, date aliases, unknown category values, separate Rating
+and Quality, custom atom and XMP rows, and all five URL destinations. Preserve
+the distinction between Tagform's 0–5 rating and Switchblade's QuickTime
+`com.apple.quicktime.rating.user` float on a 0–100 scale. Never silently
+rescale or overwrite a different rating key. Reject conflicting manual
+Actors and Artist edits before confirmation. Require schema and JSON parity.
+
+## M3 — Read complete snapshots
+
+Read MP4/MOV metadata through Frontload, including both metadata box locations,
+iTunes and user-data aliases, typed values, duplicate keys and unknown atoms.
+Keep the original spelling, namespace and payload for preservation. Use an
+optional XMP provider backed initially by Tagform's ExifTool integration.
+Frontload owns property names, precedence and the distinction between missing
+XMP and a failed read. Raw Frontload users need no external process.
+
+Detect Matroska by content. Use the full editable walk to find trailing tags
+that a quick SeekHead lookup can miss. A refused full walk may supply a
+read-only view with its reason. Prefer nonempty `Info/Title`, then global
+`TITLE`. For case variants of a global key, the last value wins. Map the
+location block and preserved filename through Tagform's MKV names.
+
+Compare old and new snapshots on identical inputs, including per-field
+sources and disagreements. Switch Tagform reads once they match. Keep the
+old reader available to tests while migrating writes.
+
+## M4 — Plan edits without touching the file
+
+Generalise the read-only preview in `edit.rs`. Today's `Changes::plan` may
+recover a journal. Opening a file, previewing and running `--dry-run` must
+leave both media and journal unchanged. Report recovery required and require
+a fresh read after recovery. Refuse active progressive transfers before any
+writer can reuse their recovery space, including compatibility paths.
+
+Plan MKV titles with `plan_matroska` and removal of global title variants in
+one transaction. Collapse only edited global keys, keep their existing
+spelling and uppercase new ones. Preserve targeted, named-language, nested
+and binary tags. For MP4/MOV, synchronise existing XMP properties, create
+XMP-only fields when needed and leave unrelated properties alone. Preserve
+exact ISO 6709 text. Decline ambiguous duplicate boxes before mutation.
+
+Exercise both states of Tagform's `F` and `clone --no-faststart` against
+[Frontload's layout policy](POLICY.md). Test tail indexes, tight reserves,
+MKV append versus reseat and unchanged files. Where Frontload cannot express
+the requested layout, select the existing safe route at preview time.
+Compare plans in tests without executing a second writer.
+
+## M5 — Publish and verify one file at a time
+
+Enable Matroska first, then MP4/MOV atom edits, then combined atom and XMP
+edits. Recheck identity from open through confirmation and publication.
+Use Frontload's existing locking, recovery and checked copy machinery. For
+mixed XMP writes, apply the provider to the staged sibling and verify the
+final result before replacement. Never follow a committed atom edit with
+an independent XMP write to the original.
+
+Preserve Tagform's existing inode and extended-attribute guarantees on the
+ExifTool in-place route. Keep that route isolated until equivalent behaviour
+is demonstrated. Check mode and modification time, including after failure.
+For each route, verify edited values and deletions, untouched custom data,
+duration, streams, chapters, layout and packet identity on the fixture corpus.
+Include phone timed metadata, artwork, vendor boxes and unrelated XMP.
+
+Test disk full, stale plans, competing writers, interrupted writes, failed
+XMP processing, verification failures and recovery. Confirm original or
+recoverable state, no leaked temporary output and no automatic retry through
+another writer. Exercise Tagform queue edits, failures and rename-after-success
+offscreen before enabling each route.
+
+## M6 — Move clone and conversion mapping
+
+Move `source_rows`, key ownership, target comparison and loss classification
+from Tagform's `clone.rs` and `convert.rs` into the shared layer. Preserve
+target values absent from the source, exclude device identifiers, and handle distinct
+Actors and Artist even with `--only=actors`. Test custom keys, repeated
+clones, dry runs, no-space exit status and mixed MP4/MOV/MKV batches.
+
+Apply the profile to MP4/MOV → MKV metadata, including XMP-only location
+values and the single segment title. Preserve Tagform's source retention,
+destination collision checks and explicit `--lossy` consent. Compare chapters,
+streams, unsupported tracks and metadata after conversion. Keep stream
+conversion separate from this migration. Frontload's additional formats,
+subtitle translation and sidecars require a separate CLI decision.
+
+## M7 — Retire duplicate paths
+
+Run both suites on the pinned revision. In Tagform run `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings` and `cargo test --locked`.
+In Frontload run `cargo test --locked -p frontload` and the affected workspace
+crate tests. Compare the M1 fixtures, independent reads and fresh offscreen
+captures. Record any remaining fallback by layout, reason and test.
+
+Remove superseded schema tables, probes and writers after their replacements
+pass. Remove direct fastmkv and mp4box dependencies when unused, commit
+`Cargo.lock`, update CI's sibling checkout and test a clean build. Update
+installation, runtime asset and design guidance. Keep required ExifTool
+configuration and external tools documented while any path depends on them.
+
+**Rollback.** Keep the last known-good Tagform commit and Frontload pin for
+each stage. A regression disables the affected route for future plans by
+reverting its integration commit and lockfile. Recover an interrupted
+transaction with its owning writer before reopening. Never retry a failed
+write through the old backend or silently discard a pending edit.

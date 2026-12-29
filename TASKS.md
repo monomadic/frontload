@@ -79,3 +79,17 @@
 - [ ] Expose a cheap read-only probe for incomplete files, owner, schema, progress and playable time. Keep prefix verification explicit for long files on network drives. Reject unsafe edits while a checkpoint is active.
 - [ ] Integrate Abner task 42 and migrate yt-download writers with legacy v2/v3 readers. Keep application recipes and source validation outside Frontload. Test cross-application detection, owner/schema mismatch, competing writers, source relinking and recovery on a second Mac.
 - [ ] Retire transient records only after successful finalisation. Preserve permanent integrity and provenance separately. Evaluate MOV/MP4 recovery storage after the MKV pilot.
+
+## Tagform metadata migration
+
+Follow the [migration plan](TAGFORM-MIGRATION.md) alongside the
+[Tagform checklist](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
+Record the tested revision and evidence for each stage. Keep raw tag callers compatible.
+
+- [ ] **M1.** Reproduce conflicting MKV and XMP titles. Share generated fixture inputs and expected raw and logical values with Tagform.
+- [ ] **M2.** Add `frontload::metadata` with the Tagform field profile, value shapes, aliases, precedence, normalisation, write destinations and conflict tests.
+- [ ] **M3.** Read complete, identity-bound snapshots. Cover trailing MKV tags, segment titles, MP4 namespaces, custom keys and optional XMP property reads with explicit failures.
+- [ ] **M4.** Expose a non-mutating preview with costs and layout choices. Plan MKV title cleanup, case folding and XMP synchronisation. Block pending journals and active progressive files.
+- [ ] **M5.** Apply and verify each file in one transaction. Test staged XMP edits, stale sources, recovery, filesystem attributes, packet preservation and insufficient space.
+- [ ] **M6.** Share selective cloning and conversion metadata mapping. Test device-key exclusions, field ownership, XMP-only fields, loss reporting and idempotence.
+- [ ] **M7.** Run the shared corpus and affected crate suites, document the public API and remaining limits, and record the Frontload revision adopted by Tagform.
