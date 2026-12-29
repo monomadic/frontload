@@ -14,7 +14,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"FLPART01";
-const SLOT: usize = 16384;
+use crate::recovery::{self, Checkpoint, SLOT};
 const ROOM: usize = 2 * SLOT + MAGIC.len() + 8;
 const LIMIT: usize = 1024 * 1024;
 
@@ -39,6 +39,12 @@ impl Mux {
             return Err(Error::Unsupported("unreadable track encoding".into()));
         }
         let specs = tracks.iter().map(|t| crate::convert::spec_of(t)).collect();
+        Self::from_specs(specs)
+    }
+
+    /// Start an open-ended mux directly from encoder track descriptions.
+    /// Supply the same codec private data, timing and track order on restart.
+    pub fn from_specs(specs: Vec<super::TrackSpec>) -> Result<Self> {
         let opts = super::MuxOptions { writing_app: "frontload".into(), reserve_bytes: super::DEFAULT_TAG_ROOM, ..Default::default() };
         let writer = frontload_containers::matroska::ClusterWriter::new(specs, opts)?;
         let mut header = writer.header().to_vec();
@@ -233,22 +239,35 @@ impl Slots {
 
     /// Flush appended media before replacing one slot. Restores the file cursor.
     pub fn publish(self, file: &mut File, generation: u64, payload: &[u8]) -> Result<()> {
-        if payload.len() > SLOT - 44 {
-            return Err(invalid("checkpoint too large"));
-        }
-        let mut buf = vec![0; SLOT];
-        buf[32..40].copy_from_slice(&generation.to_le_bytes());
-        buf[40..44].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-        buf[44..44 + payload.len()].copy_from_slice(payload);
-        let hash = blake3::hash(&buf[32..]);
-        buf[..32].copy_from_slice(hash.as_bytes());
-        let pos = file.stream_position()?;
-        file.sync_data()?;
-        file.seek(SeekFrom::Start((self.base + (generation % 2) as usize * SLOT) as u64))?;
-        file.write_all(&buf)?;
-        file.sync_data()?;
-        file.seek(SeekFrom::Start(pos))?;
+        recovery::publish(file, self.base, generation, payload)?;
         Ok(())
+    }
+
+    /// Publish a portable record after writing complete clusters. Supply
+    /// the rolling digest from [Self::hash_prefix] updated with appended
+    /// bytes. Callers hold the writer lock and increment the generation.
+    pub fn publish_checkpoint(self, file: &mut File, generation: u64, record: &Checkpoint) -> Result<()> {
+        if record.committed < self.range().end as u64
+            || record.committed > file.metadata()?.len()
+            || (self.expected != 0 && record.committed > self.expected)
+        {
+            return Err(invalid("invalid checkpoint boundary"));
+        }
+        self.publish(file, generation, &record.encode()?)
+    }
+
+    /// Verify a portable checkpoint against the committed bytes. Leaves the
+    /// file positioned at the boundary without truncating speculative data.
+    /// Check owner, schema and all external dependencies before resuming.
+    /// Legacy payloads remain available via [Self::recover].
+    pub fn verified_checkpoint(file: &mut File) -> Result<(Self, u64, Checkpoint, blake3::Hasher)> {
+        let (slots, generation, bytes) = Self::recover(file)?;
+        let record = Checkpoint::decode(&bytes)?.ok_or_else(|| invalid("untyped checkpoint"))?;
+        let hash = slots.hash_prefix(file, record.committed)?;
+        if hash.finalize() != record.digest {
+            return Err(invalid("damaged committed media"));
+        }
+        Ok((slots, generation, record, hash))
     }
 
     /// Locate the dedicated Void before media and read the newest valid record.
@@ -269,20 +288,7 @@ impl Slots {
         if expected != 0 && (expected < (base + 2 * SLOT) as u64 || expected - size_at as u64 - 8 >= (1 << 56) - 1) {
             return Err(invalid("invalid expected length"));
         }
-        let (generation, payload) = slot.data[MAGIC.len() + 8..]
-            .as_chunks::<SLOT>()
-            .0
-            .iter()
-            .filter_map(|buf| {
-                if blake3::hash(&buf[32..]).as_bytes() != &buf[..32] {
-                    return None;
-                }
-                let generation = u64::from_le_bytes(buf[32..40].try_into().ok()?);
-                let len = u32::from_le_bytes(buf[40..44].try_into().ok()?) as usize;
-                Some((generation, buf[44..].get(..len)?))
-            })
-            .max_by_key(|(g, _)| *g)
-            .ok_or_else(|| invalid("no valid checkpoint"))?;
+        let (generation, payload) = recovery::latest(&slot.data[MAGIC.len() + 8..]).ok_or_else(|| invalid("no valid checkpoint"))?;
         Ok((Self { base, expected, size_at }, generation, payload.to_vec()))
     }
 }
@@ -335,6 +341,50 @@ mod tests {
         reader.restart_cluster(cursor).unwrap();
         assert_eq!(reader.next_packet().unwrap().as_ref(), packets.last());
         assert_eq!(reader.collect::<Result<Vec<_>>>().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn portable_encoder_checkpoint_survives_copy_and_torn_update() {
+        let mut video = super::super::TrackSpec::new(super::super::TrackKind::Video, "V_UNCOMPRESSED");
+        video.video_size = Some((16, 16));
+        let mut mux = Mux::from_specs(vec![video]).unwrap();
+        let data = fixture();
+        let mut input = super::super::Demuxer::from_slice(&data).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(mux.header()).unwrap();
+        let slots = mux.slots();
+        let mut hash = slots.hash_prefix(&mut file, mux.header().len() as u64).unwrap();
+        let mut first = None;
+        for generation in 1..=2 {
+            mux.push(0, &input.next_packet().unwrap().unwrap()).unwrap();
+            let bytes = mux.drain().unwrap();
+            file.write_all(&bytes).unwrap();
+            hash.update(&bytes);
+            let c = Checkpoint {
+                owner: "abner".into(),
+                schema: 1,
+                committed: file.stream_position().unwrap(),
+                digest: hash.finalize(),
+                payload: vec![generation as u8],
+            };
+            slots.publish_checkpoint(&mut file, generation, &c).unwrap();
+            first.get_or_insert(c);
+        }
+        file.rewind().unwrap();
+        let mut copy = tempfile::tempfile().unwrap();
+        std::io::copy(&mut file, &mut copy).unwrap();
+        assert_eq!(Slots::verified_checkpoint(&mut copy).unwrap().1, 2);
+        copy.seek(SeekFrom::Start(slots.base as u64 + 44)).unwrap();
+        copy.write_all(&[0]).unwrap();
+        let (_, generation, c, resumed) = Slots::verified_checkpoint(&mut copy).unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(Some(&c), first.as_ref());
+        assert_eq!(resumed.finalize(), c.digest);
+        assert_eq!(copy.stream_position().unwrap(), c.committed);
+        assert!(copy.metadata().unwrap().len() > c.committed);
+        copy.seek(SeekFrom::Start(slots.range().end as u64)).unwrap();
+        copy.write_all(&[0]).unwrap();
+        assert!(Slots::verified_checkpoint(&mut copy).is_err());
     }
 
     #[test]

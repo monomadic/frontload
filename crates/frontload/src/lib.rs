@@ -45,6 +45,7 @@ pub mod inspect;
 pub mod mkv;
 pub mod mp4;
 pub mod probe;
+pub mod recovery;
 pub mod repair;
 pub mod subtitles;
 pub mod tags;
