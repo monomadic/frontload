@@ -1,6 +1,6 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M10 and M15 are complete. M11–M14 are [planned](#roadmap-for-m10-through-m15).**
+**M1–M11 and M15 are complete. M12–M14 are [planned](#roadmap-for-m10-through-m15).**
 
 Frontload handles metadata reads, edits, byte comparisons, raw restoration,
 field clones and conversion mapping. Tagform still owns CLI policy,
@@ -475,7 +475,7 @@ cuts, network storage and live terminal font rendering remain untested.
 
 ## Roadmap for M10 through M15
 
-M10 moved the movie parser into Frontload. M11 covers shared write rules.
+M10 moved the movie parser into Frontload. M11 moved the write rules there too.
 M12 supplies the native stream inventory for M13. M14 extends the XMP
 editor delivered in M8. M15 shipped independently using the existing
 byte diff and transaction.
@@ -525,17 +525,36 @@ replay passed and all ten offscreen captures matched M15.
 
 ## M11 — Write eligibility and verification
 
-**Planned · High priority.** Move the remaining rules in Tagform's
-`src/tags/plan.rs` and `src/tags/write.rs` into the shared profile.
-Frontload should decide which keys can be updated, which bookkeeping
-tags to clear and how staged XMP sets and clears combine with existing
-values. Use the same decisions for preview, execution and read-back.
+**Complete.** Frontload now decides which movie keys can change in place,
+which bookkeeping tags to remove on rewrite and which values must survive
+the edit. Tagform keeps the confirmed plan with the file revision in the
+write queue and displays the selected method or refusal.
 
-Check set, clear and unchanged fields across native writes and remuxes.
-Preserve custom keys and unrelated XMP. Reject stale plans, ambiguous
-targets and mismatched values before publication. Keep the raw record
-and packet checks alongside logical verification. Tagform displays the
-chosen method, warnings and refusals.
+### M11 results
+
+Frontload [`dc9ac4b`](https://github.com/monomadic/frontload/commit/dc9ac4bc26488f2d792eadbd2e1c98843f39ff30)
+and Tagform [`9d0964a`](https://github.com/monomadic/tagform/commit/9d0964a45fa721dd3894d8eb323c0007b13631d7)
+use the [shared write plan](README.md#tagform-field-edits).
+
+* In-place preview uses the writer's checks for a single writable text
+  item. An ambiguous title fails before editing. Movie rewrites and
+  FFmpeg remuxes apply the same cleanup before requested edits.
+* The plan records requested properties, explicit clears and untouched
+  XMP separately. Tests caught a missing creator, a failed deletion,
+  reordered lists and disagreement with the independent format reader.
+* Native writes and remuxes check the staged values before publication.
+  Replacing a verified stage with a byte-identical copy blocked publication.
+  Raw record and packet checks still run. In-place edits use the same
+  logical verifier on the private copy. Matroska conversions check the
+  fields mapped to the destination.
+* Tagform still supplies ffprobe for format, stream and duration checks,
+  FFmpeg for remuxes and conversion, and ExifTool for custom movie XMP.
+
+Frontload and the three affected container crates passed 253 tests.
+Tagform passed 316 tests with external tools unavailable and 365 with
+integrations enabled. Five XMP checks also passed without ExifTool.
+The external corpus and real-media tests stayed opt-in. The 25-field
+replay passed and all ten offscreen captures matched M10 byte for byte.
 
 ## M12 — Native metadata and stream inspection
 

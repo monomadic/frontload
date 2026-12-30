@@ -176,25 +176,34 @@ dependency.
    property reader for an unknown packet leaves `xmp` unset. The original
    `Snapshot::read` retains its provider-only movie property behaviour.
 2. Use `lookup` and `dispute` to display values and disagreements. Check
-   `conflicts` on staged fields and expand them with `keys`. Preview the
-   result with `Source::preview_movie` or `Source::preview_matroska` on the
-   same file revision. Use `mp4::layout(path).is_faststart()` to decide
-   whether a requested faststart layout needs an index move. A pending
-   journal needs separate recovery.
+   `conflicts` on staged fields. Create a [write plan](crates/frontload/src/metadata/write_plan.rs)
+   with `tagform::WritePlan::new(&existing_xmp, &staged)` and keep it with
+   the source through confirmation. For movies, pass
+   `plan.movie_edit(&atoms, source.has_xmp_packet(), move_index)` by
+   reference to `Source::preview_movie`. Use `mp4::layout(path).is_faststart()`
+   to decide whether faststart needs an index move. A pending journal needs
+   separate recovery. For Matroska, preview `plan.atoms()` and `plan.xmp()`
+   with `Source::preview_matroska`.
 3. For a staged edit, call `Source::begin_edit`. Use `Transaction::movie`
    or `Transaction::matroska` for native edits. A Matroska result of
-   `false` means no change. After an external movie remux, call
+   `false` means no change. Use `plan.rewrite_atoms()` for movie rewrites
+   and remuxes to clear bookkeeping keys before applying edits.
+   After an external movie remux, call
    `Transaction::restore_movie_times()` before any XMP work. This writes
    the source movie's two timestamps to the private copy's movie, track
    and media headers. Publication with `remux = true` checks them again.
    After a movie rewrite or external remux, call
    `Transaction::movie_xmp` with the property edits. An empty list restores
    the original packet unchanged. Use `movie_xmp_with` to supply a writer
-   for custom properties. Read back the requested values before publishing.
-   `Transaction::publish` checks metadata changes, packets and file identity.
+   for custom properties. Call `tx.verify_metadata(&plan, provider)?` on
+   the finished stage. This checks requested changes, deletions and
+   retained XMP properties. With `Some(provider)` it also checks the
+   provider's format tags. `Transaction::publish` checks the verified file
+   revision, stored records and packets.
 4. For an existing-key movie edit, call `Transaction::movie_in_place`
    instead of publishing by rename. It takes a custom XMP writer and a
-   verification callback. Both receive only the private stage. Frontload
+   verification callback. Call `plan.verify(path, provider)` in the
+   callback. Both receive only the private stage. Frontload
    journals the verified changes and updates the locked inode. The stage
    can require a full copy. The changed ranges have a 64 MiB budget.
    Use `inplace::recover_movie` explicitly after an interrupted operation.
@@ -202,7 +211,8 @@ dependency.
 
 `CloneSelection::changes` gives the field edits for each target.
 `MatroskaConversion` reports metadata losses, writes mapped tags to a
-separate output and checks layout. The client handles media copying,
+separate output and checks layout. Use `MatroskaConversion::verify_metadata`
+to check the mapped values. The client handles media copying,
 stream losses, consent and final publication. To copy exact stored records,
 use `metadata::diff` and `metadata::restore` for compatible Matroska,
 MP4 or MOV groups.
