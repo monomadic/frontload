@@ -360,7 +360,7 @@ impl Inventory {
 
 // Keep paths printable for arbitrary binary keys. Long names share a prefix
 // bucket with distinct occurrence numbers. Equality still uses every byte.
-fn raw_name(bytes: &[u8]) -> String {
+pub(super) fn raw_name(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut name = String::new();
     for &b in bytes.iter().take(128) {
@@ -383,7 +383,7 @@ fn next_path(parent: &str, kind: &str, counts: &mut Counts) -> String {
 }
 
 // Bound individual allocations even when a file declares a giant header.
-fn bounded_read(file: &mut File, at: u64, len: u64) -> Result<Vec<u8>> {
+pub(super) fn bounded_read(file: &mut File, at: u64, len: u64) -> Result<Vec<u8>> {
     if len > 128 * 1024 * 1024 {
         return Err(Error::Unsupported("metadata element exceeds 128 MiB".into()));
     }
@@ -413,7 +413,7 @@ fn boxes_at(data: &[u8], mut at: u64) -> Result<Vec<(u64, Bx)>> {
         .collect())
 }
 
-fn key_entries(table: &Bx, at: u64) -> Result<Vec<Span>> {
+pub(super) fn key_entries(table: &Bx, at: u64) -> Result<Vec<Span>> {
     let mut entries = Vec::new();
     let start = table.hl + 8;
     let body = table.raw.get(start..).ok_or_else(|| malformed("short keys table"))?;

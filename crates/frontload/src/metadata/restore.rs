@@ -15,6 +15,16 @@ pub struct Restoration {
     pub remaining: Diff,
 }
 
+/// Restore selected byte groups on an existing copy of the same container family.
+/// Paths come from [`diff`]. An empty selection requests all differing source groups.
+pub fn restore(source: &Path, target: &Path, groups: &[String]) -> Result<Restoration, Cause> {
+    let mkv = crate::probe::sniff(&mut File::open(source)?)?;
+    if mkv != crate::probe::sniff(&mut File::open(target)?)? {
+        return Err("restoration requires the same container family".into());
+    }
+    if mkv { restore_matroska(source, target, groups) } else { super::restore_movie(source, target, groups) }
+}
+
 const TITLE: &str = "Segment/Info[0]/Title[0]";
 
 /// Restore exact groups such as Segment/Tags[0]/Tag[0], or the title.

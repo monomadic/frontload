@@ -756,3 +756,138 @@ fn extended_uuid_and_duplicate_movie_packets() {
     f.write_all(&packet).unwrap();
     assert!(read().source.begin_edit(&path).is_err());
 }
+
+#[test]
+fn restore_movie_groups_preserve_typed_items_track_scope_and_unselected_bytes() {
+    use frontload::metadata::{diff, restore};
+    use std::os::unix::fs::MetadataExt;
+    let src = temp("restore-source.mp4");
+    let dst = temp("restore-target.mp4");
+    roomy(&src, Brand::Mp4);
+    std::fs::copy(&src, &dst).unwrap();
+    let changes = [
+        text(System::Mdta, "com.example.subject", "café"),
+        set(System::Mdta, "com.example.score", Value::Float(1.25)),
+        text(System::Ilst, "----:example:mood", "quiet"),
+        set(System::Ilst, "tmpo", Value::Integer(120)),
+        Change::Set { system: System::Udta, scope: Scope::Track(1), key: "©nam".into(), value: Value::Text("Camera".into()) },
+    ];
+    tags::write(&src, &changes).unwrap();
+    tags::write(&dst, &[text(System::Mdta, "com.example.subject", "old"), text(System::Udta, "©cmt", "keep")]).unwrap();
+    let original = std::fs::read(&src).unwrap();
+    let modified = dst.metadata().unwrap().modified().unwrap();
+    let one = restore(&src, &dst, &["/moov[0]/meta[0]".into()]).unwrap();
+    assert!(one.changed);
+    assert!(one.remaining.differences.iter().all(|r| !r.path.starts_with("/moov[0]/meta[0]/")));
+    assert!(one.remaining.differences.iter().any(|r| r.path.contains("trak#1")));
+    assert!(values(&dst, System::Ilst, "tmpo").is_empty());
+    let all = restore(&src, &dst, &[]).unwrap();
+    assert!(all.changed);
+    assert_eq!(all.remaining.differences.len(), 1);
+    assert_eq!(all.remaining.differences[0].path, "/moov[0]/udta[0]/%A9cmt[0]");
+    assert_eq!(values(&dst, System::Udta, "©cmt"), [Value::Text("keep".into())]);
+    assert_eq!(values(&dst, System::Ilst, "tmpo"), [Value::Integer(120)]);
+    assert_eq!(dst.metadata().unwrap().modified().unwrap(), modified);
+    let inode = dst.metadata().unwrap().ino();
+    assert!(!restore(&src, &dst, &[]).unwrap().changed);
+    assert_eq!(dst.metadata().unwrap().ino(), inode);
+    assert_eq!(diff(&src, &dst).unwrap().differences.len(), 1);
+    assert_eq!(std::fs::read(&src).unwrap(), original);
+}
+
+#[test]
+fn restore_movie_rejects_unrelated_freeforms_bad_selections_and_wrong_family_atomically() {
+    use frontload::metadata::restore;
+    let src = temp("restore-abort.mp4");
+    let dst = temp("restore-abort-copy.mp4");
+    roomy(&src, Brand::Mp4);
+    roomy(&dst, Brand::Mp4);
+    tags::write(&src, &[text(System::Ilst, "----:one:rating", "5"), text(System::Mdta, "title", "source")]).unwrap();
+    tags::write(&dst, &[text(System::Ilst, "----:two:rating", "1")]).unwrap();
+    let before = std::fs::read(&dst).unwrap();
+    assert!(restore(&src, &dst, &[]).err().unwrap().to_string().contains("discard"));
+    assert!(restore(&src, &dst, &["/moov[0]/meta[0]".into(), "/bad".into()]).is_err());
+    assert!(restore(&src, &src, &[]).is_err());
+    let mov = temp("restore-abort.mov");
+    roomy(&mov, Brand::Mov);
+    assert!(restore(&mov, &dst, &[]).is_err());
+    let mkv = temp("restore-abort.mkv");
+    mkv_file(&mkv);
+    assert!(restore(&mkv, &dst, &[]).is_err());
+    assert_eq!(std::fs::read(&dst).unwrap(), before);
+}
+
+#[test]
+fn restore_movie_copies_extended_xmp_bytes_and_refuses_uuid_collisions() {
+    use frontload::metadata::restore;
+    use std::io::Write;
+    let src = temp("restore-uuid.mp4");
+    let dst = temp("restore-uuid-copy.mp4");
+    roomy(&src, Brand::Mp4);
+    std::fs::copy(&src, &dst).unwrap();
+    let append = |p: &Path, id: &[u8]| {
+        let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();
+        f.write_all(b"\0\0\0\x01uuid").unwrap();
+        f.write_all(&36u64.to_be_bytes()).unwrap();
+        f.write_all(id).unwrap();
+        f.write_all(b"\0\xff!?").unwrap();
+    };
+    let adobe = b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac";
+    append(&src, adobe);
+    append(&dst, &[9; 16]);
+    let before = std::fs::read(&dst).unwrap();
+    assert!(restore(&src, &dst, &[]).is_err());
+    assert_eq!(std::fs::read(&dst).unwrap(), before);
+    roomy(&dst, Brand::Mp4);
+    assert!(restore(&src, &dst, &["/uuid[0]".into()]).unwrap().remaining.identical());
+    assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&dst).unwrap());
+    append(&src, adobe);
+    assert!(restore(&src, &dst, &[]).is_err());
+}
+
+#[test]
+fn movie_repair_review_uses_raw_group_paths_before_publication() {
+    use frontload::repair;
+    let src = temp("restore-review.mov");
+    let dst = temp("restore-reviewed.mov");
+    roomy(&src, Brand::Mov);
+    tags::write(&src, &[text(System::Udta, "©nam", "original")]).unwrap();
+    let mut review = repair::stage(&src, &dst, repair::Options { salvage: false }).unwrap();
+    assert!(review.restore(&["/moov[0]/udta[0]/unknown[0]".into()]).is_err());
+    assert!(!review.restore(&["/moov[0]/udta[0]/%A9nam[0]".into()]).unwrap());
+    assert!(review.metadata().identical());
+    assert!(!dst.exists());
+    review.publish().unwrap();
+    assert!(frontload::metadata::diff(&src, &dst).unwrap().identical());
+}
+
+#[test]
+fn restore_movie_rejects_unused_destination_keys_and_a_retargeted_track() {
+    use frontload::metadata::restore;
+    let src = temp("restore-slots.mp4");
+    let dst = temp("restore-slots-copy.mp4");
+    roomy(&src, Brand::Mp4);
+    roomy(&dst, Brand::Mp4);
+    tags::write(
+        &src,
+        &[
+            text(System::Mdta, "title", "source"),
+            Change::Set { system: System::Udta, scope: Scope::Track(1), key: "©nam".into(), value: Value::Text("Track".into()) },
+        ],
+    )
+    .unwrap();
+    tags::write(&dst, &[text(System::Mdta, "title", "old"), text(System::Mdta, "other", "unused")]).unwrap();
+    let mut bytes = std::fs::read(&dst).unwrap();
+    // Leave both key entries in place but remove their value list.
+    let list = bytes.windows(4).position(|w| w == b"ilst").unwrap();
+    bytes[list..list + 4].copy_from_slice(b"free");
+    let tkhd = bytes.windows(4).position(|w| w == b"tkhd").unwrap() + 4;
+    let id = tkhd + if bytes[tkhd] == 1 { 20 } else { 12 };
+    bytes[id..id + 4].copy_from_slice(&2u32.to_be_bytes());
+    std::fs::write(&dst, &bytes).unwrap();
+    for (path, reason) in [("/moov[0]/meta[0]", "discard"), ("/moov[0]/trak#1[0]/udta[0]/%A9nam[0]", "track 1")] {
+        let err = restore(&src, &dst, &[path.into()]).err().unwrap();
+        assert!(err.to_string().contains(reason), "{err}");
+        assert_eq!(std::fs::read(&dst).unwrap(), bytes);
+    }
+}

@@ -10,11 +10,13 @@ mod matroska;
 mod movie;
 mod packet;
 mod restore;
+mod restore_movie;
 mod snapshot;
 mod transaction;
 mod transfer;
 mod xmp;
-pub use restore::{Restoration, restore_matroska};
+pub use restore::{Restoration, restore, restore_matroska};
+pub use restore_movie::restore_movie;
 pub mod tagform;
 pub use diff::{Annotation, Diff, Difference, Inventory, Record, Span, diff};
 

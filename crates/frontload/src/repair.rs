@@ -262,11 +262,11 @@ impl StagedRepair {
         Ok(())
     }
 
-    /// Restore selected Matroska groups from the original and refresh the
+    /// Restore selected metadata groups from the original and refresh the
     /// report. A failed restore never authorizes a different staged revision.
     pub fn restore(&mut self, groups: &[String]) -> Result<bool> {
         self.check()?;
-        let result = crate::metadata::restore_matroska(&self.source, &self.temp.path, groups).map_err(Error::Copy)?;
+        let result = crate::metadata::restore(&self.source, &self.temp.path, groups).map_err(Error::Copy)?;
         self.report = result.remaining;
         self.copy = revision(&self.temp.path)?;
         self.check()?;

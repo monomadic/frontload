@@ -68,7 +68,11 @@ pub(super) fn stage(source: &Path, path: &Path, changes: &[(String, Vec<String>)
             Ok(kids.iter().flat_map(Bx::bytes).collect())
         })?;
     } else {
-        uuid(path, current, &xml)?;
+        let mut raw = Vec::new();
+        boxes::put_header(&mut raw, b"uuid", 16 + xml.len() as u64);
+        raw.extend(XMP_UUID);
+        raw.extend_from_slice(&xml);
+        uuid(path, current, &raw)?;
     }
     let actual = packet(path)?.ok_or("missing staged XMP")?;
     if payload(&actual.bytes)? != xml {
@@ -79,13 +83,13 @@ pub(super) fn stage(source: &Path, path: &Path, changes: &[(String, Vec<String>)
 
 // Never shift media offsets. Reuse a trailing packet or turn its old
 // allocation into zeroed free space before appending the new packet.
-fn uuid(path: &Path, current: Option<Span>, xml: &[u8]) -> Result<(), Cause> {
+pub(super) fn uuid(path: &Path, current: Option<Span>, raw: &[u8]) -> Result<(), Cause> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let tops = boxes::top_level(&mut file)?;
     let last = tops.last().ok_or("empty movie")?;
     let mut at = file.metadata()?.len();
     if let Some(s) = current {
-        if s.offset == last.offset || s.bytes.len() == xml.len() + 24 {
+        if s.offset == last.offset || s.bytes.len() == raw.len() {
             at = s.offset;
         } else {
             file.seek(SeekFrom::Start(s.offset))?;
@@ -98,12 +102,8 @@ fn uuid(path: &Path, current: Option<Span>, xml: &[u8]) -> Result<(), Cause> {
     if at == file.metadata()?.len() && boxes::read_at(&mut file, last.offset, 4)? == [0; 4] {
         return Err("cannot append XMP after an open-ended box".into());
     }
-    let mut header = Vec::new();
-    boxes::put_header(&mut header, b"uuid", 16 + xml.len() as u64);
     file.seek(SeekFrom::Start(at))?;
-    file.write_all(&header)?;
-    file.write_all(&XMP_UUID)?;
-    file.write_all(xml)?;
+    file.write_all(raw)?;
     if at >= last.offset {
         let end = file.stream_position()?;
         file.set_len(end)?;
