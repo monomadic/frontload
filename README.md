@@ -101,10 +101,21 @@ Inspect the refreshed report. Use `review.publish()?` for a complete match.
 Only `review.publish_reviewed()?` accepts remaining differences or incomplete coverage.
 Dropping the review discards the copy. Publication needs hard-link support on the output volume.
 
-For an existing Matroska copy, `metadata::restore_matroska` uses the same checks.
-Targets and all child tags travel together. Missing track UIDs, uncertain durations,
-unsupported targets and changes outside the selection block the replacement.
-Movie repairs support review. Raw group restoration currently supports Matroska only.
+For an existing copy, `metadata::restore(source, copy, groups)?` uses the same
+checks as repair review. The result reports whether the file changed and includes
+the remaining byte diff. The copy must be in the same container family.
+
+* In Matroska, targets and all child tags travel together. Missing track UIDs,
+  uncertain durations and unsupported targets block the replacement.
+* For MP4 and MOV select a complete `meta` box such as `/moov[0]/udta[0]/meta[0]`
+  or `/moov[0]/meta[0]`. Keep any track prefix from the diff. QuickTime text
+  boxes and file XMP packets are separate groups. Select `/uuid[0]` only if
+  the report identifies that occurrence as Adobe XMP. Selecting XMP replaces
+  all properties in the packet. See [movie limits](TAGFORM-MIGRATION.md#m15-results).
+
+A selected group cannot discard destination-only records. Other groups unique
+to the copy remain visible in the diff. Publication requires the selected source
+bytes, unchanged unrelated records and verification of the copy's packets.
 
 `frontload::convert` converts between Matroska and MP4/MOV without re-encoding. Every video and
 audio packet keeps its bytes, and the conversion checks that before it keeps the new file.
@@ -179,8 +190,8 @@ dependency.
 `MatroskaConversion` reports metadata losses, writes mapped tags to a
 separate output and checks layout. The client handles media copying,
 stream losses, consent and final publication. To copy exact stored records,
-use `metadata::diff` and `metadata::restore_matroska`. Raw restoration
-supports compatible Matroska tag groups and segment titles only.
+use `metadata::diff` and `metadata::restore` for compatible Matroska,
+MP4 or MOV groups.
 See the [tested routes and limits](TAGFORM-MIGRATION.md#m9-results).
 
 ## Trims

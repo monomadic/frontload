@@ -1,13 +1,13 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M9 complete.** Frontload handles metadata reads, edits, byte comparisons,
-Matroska restoration, field clones and conversion mapping. Tagform still
+**M1–M9 and M15 complete.** Frontload handles metadata reads, edits, byte
+comparisons, raw restoration, field clones and conversion mapping. Tagform still
 owns CLI policy, provider commands and stream copying. See the
-[public API](README.md#tagform-field-edits) and [tested limits](#m9-results).
+[public API](README.md#tagform-field-edits) and [tested limits](#m15-results).
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
-Work in stage order. For each stage, land the library changes first, pin the
+For each stage, land the library changes first, pin the
 tested Frontload revision in Tagform, then record both commits and the
 comparison results before advancing. M1 captures the baseline before any switch.
 
@@ -272,7 +272,7 @@ were tested together. Both checklists record the switch.
   Select whole Tag groups or the Info title. Missing UIDs, unsupported
   references, stale durations and destination-only records inside a
   replacement group abort the operation. Movie repairs support review.
-  Raw restoration is limited to Matroska.
+  At M5 raw restoration was limited to Matroska. [M15](#m15-results) adds MP4 and MOV.
 * Frontload stages the MKV and native movie rewrites and checks the final
   provider output, including remuxes. Tagform still invokes FFmpeg and
   ExifTool. The single in-place ExifTool command holds the editor lock
@@ -470,3 +470,42 @@ fragmented title edit kept the original fragment positions. A resize that
 would move fragments was refused. Unsupported XMP still uses ExifTool.
 Local tests simulated interruptions on generated files. Physical power
 cuts, network storage and live terminal font rendering remain untested.
+
+## M15 — Raw movie restoration
+
+Use the existing byte comparison and private copy transaction to restore
+metadata from a source movie to a repaired copy. Share the implementation
+between `StagedRepair::restore` and `tagform restore`. This work depends on
+the M3 diff and M5 transaction and can ship independently of M10–M14.
+
+### M15 results
+
+Frontload [`e5b0610`](https://github.com/monomadic/frontload/commit/e5b0610da8f37df8ef42c832e3bdf1ee36ade2f4)
+and Tagform [`7a71753`](https://github.com/monomadic/tagform/commit/7a71753c1751963579f011c2b891ceff11bad380)
+use `metadata::restore` for existing copies. The report after restoration is
+the same raw diff used for review. No semantic annotation or external tool
+is required to restore movie groups.
+
+* Select a whole `mdta` or iTunes `mdir` meta box, including its handler,
+  keys and item order. Track groups require a matching track ID and handler.
+  Destination-only items, unused keys and distinct iTunes freeform names
+  are protected. An unrelated group in the copy remains in the report.
+* QuickTime copyright-prefixed text boxes are separate groups. File XMP
+  moves as one complete Adobe UUID or `moov/udta/XMP_` box. This replaces
+  the packet, including any custom properties. Even non-XML payloads and
+  extended UUID headers were restored byte for byte.
+* Incomplete movie scans, mixed families, fragmented destinations,
+  ambiguous layouts, other UUIDs selected for restoration and unsupported
+  meta children stop the operation. The copy is replaced only after checking
+  the selected bytes, unselected records and media packets. A repeat with
+  no selected differences leaves the inode untouched.
+
+The MP4 CLI fixture matched after separate table and XMP restores. The MOV
+fixture retained four additional destination records and exited 1. Refusals
+left the copy byte-identical. A staged MOV review accepted a matching group
+without rewriting it and kept publication explicit.
+
+Across Frontload, moover, mp4tags and fastmkv, 244 tests passed. Tagform
+passed 320 tests with an empty tool search path and 368 with integrations
+enabled. The external corpus and real-media cases stayed opt-in. The
+25-field replay passed and all ten offscreen captures matched M9.
