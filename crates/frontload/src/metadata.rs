@@ -14,6 +14,7 @@ mod restore_movie;
 mod snapshot;
 mod transaction;
 mod transfer;
+mod write_plan;
 mod xmp;
 pub use restore::{Restoration, restore, restore_matroska};
 pub use restore_movie::restore_movie;

@@ -1,5 +1,5 @@
 //! Compatibility routes for MP4/MOV edits (TAGFORM-MIGRATION.md, M4).
-//! The client supplies its existing-key policy. Never pick a bare remux
+//! The profile supplies its existing-key policy. Never pick a bare remux
 //! for a movie carrying XMP or a request that creates its first property.
 
 use super::Values;
@@ -65,8 +65,11 @@ impl Source {
             return Err("movie edits require MP4 or MOV".into());
         }
         let native = crate::mp4::tags::survey(path)?.is_some();
-        self.check(path)?;
         let mut route = edit.route(native);
+        if route == MovieRoute::InPlace {
+            existing_changes(path, edit.atoms)?;
+        }
+        self.check(path)?;
         if let MovieRoute::Remux { restore_xmp, .. } = &mut route {
             *restore_xmp |= self.has_xmp_packet();
         }
@@ -77,9 +80,21 @@ impl Source {
 // Edit only the existing file-wide text item. A format-level alias is not
 // enough to identify the underlying table, type, language or track.
 pub(super) fn update(path: &Path, atoms: &[(String, String)]) -> Result<Vec<(String, String)>, Cause> {
+    let (stored, changes) = existing_changes(path, atoms)?;
+    if !changes.is_empty() {
+        replace_moov(path, &|body, family| crate::tags::mp4::edit_moov(body, &changes, family))?;
+    }
+    Ok(stored)
+}
+
+type ExistingChanges = (Vec<(String, String)>, Vec<crate::tags::Change>);
+
+// Preview and application must agree even when a logical name resolves
+// to several storage systems or a data item has a language qualifier.
+fn existing_changes(path: &Path, atoms: &[(String, String)]) -> Result<ExistingChanges, Cause> {
     use crate::tags::{self, Change, Scope, System, Value};
     if atoms.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let (tags, info) = tags::mp4::read_movie(path, true)?;
     if info.ambiguous {
@@ -116,8 +131,7 @@ pub(super) fn update(path: &Path, atoms: &[(String, String)]) -> Result<Vec<(Str
             Change::Set { system, scope, key, value: Value::Text(text.clone()) }
         });
     }
-    replace_moov(path, &|body, family| tags::mp4::edit_moov(body, &changes, family))?;
-    Ok(stored)
+    Ok((stored, changes))
 }
 
 // This file is the private stage. Use its original moov offset and spare

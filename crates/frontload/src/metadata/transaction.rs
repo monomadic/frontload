@@ -14,6 +14,7 @@ pub struct Transaction {
     stage: inplace::Stage,
     lock: File,
     verified_xmp: std::cell::OnceCell<edit::Identity>,
+    verified_metadata: std::cell::OnceCell<edit::Identity>,
 }
 
 impl Source {
@@ -52,7 +53,7 @@ impl Transaction {
         if let Some(ext) = path.extension() {
             stage.path.set_extension(ext);
         }
-        let tx = Self { path: path.into(), original, stage, lock, verified_xmp: Default::default() };
+        let tx = Self { path: path.into(), original, stage, lock, verified_xmp: Default::default(), verified_metadata: Default::default() };
         tx.check()?;
         Ok(tx)
     }
@@ -180,6 +181,19 @@ impl Transaction {
         tx.publish_checked(&stored, properties, false, Some(verified))
     }
 
+    /// Bind the logical read-back to the exact revision that publication
+    /// must check for raw record and packet preservation.
+    pub fn verify_metadata(&self, plan: &super::tagform::WritePlan, provider: Option<&dyn super::tagform::Provider>) -> Result<(), Cause> {
+        self.check()?;
+        let revision = edit::identity(self.output())?;
+        plan.verify(self.output(), provider)?;
+        if revision != edit::identity(self.output())? {
+            return Err("output changed during metadata verification".into());
+        }
+        self.check()?;
+        self.verified_metadata.set(revision).map_err(|_| "metadata already verified".into())
+    }
+
     /// Verify the final provider output against the original, including
     /// unknown and targeted records. The caller verifies requested values
     /// with its own readers while the original is still locked.
@@ -261,6 +275,9 @@ impl Transaction {
             return Err("invalid staging output".into());
         }
         let revision = edit::identity(output)?;
+        if self.verified_metadata.get().is_some_and(|id| *id != revision) {
+            return Err("output changed after metadata verification".into());
+        }
         if self.verified_xmp.get().is_some_and(|id| *id != revision) {
             return Err("output changed after XMP verification".into());
         }

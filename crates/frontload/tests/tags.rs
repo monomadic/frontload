@@ -914,3 +914,65 @@ fn remux_times_require_a_private_stage_before_xmp() {
     assert!(tx.restore_movie_times().is_err());
     assert_eq!(std::fs::read(&src).unwrap(), before);
 }
+
+#[test]
+fn profile_preview_refuses_a_title_with_two_storage_targets() {
+    use frontload::metadata::{
+        Value as Row, Values,
+        tagform::{Provider, Snapshot, WritePlan},
+    };
+    struct Reader;
+    impl Provider for Reader {
+        fn xmp(&self, _: &Path) -> Result<Values, frontload::Cause> {
+            Ok(Values::new())
+        }
+        fn format_tags(&self, _: &Path) -> Result<Values, frontload::Cause> {
+            Ok(Values::from([("title".into(), Row::text("old"))]))
+        }
+    }
+    let path = temp("ambiguous-title.mp4");
+    roomy(&path, Brand::Mp4);
+    tags::write(&path, &[text(System::Mdta, "title", "old"), text(System::Ilst, "©nam", "old")]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let snapshot = Snapshot::read_with_native_xmp(&path, Some(&Reader)).unwrap();
+    let plan = WritePlan::new(snapshot.xmp.as_ref().unwrap(), &Values::from([("title".into(), Row::text("new"))]));
+    let edit = plan.movie_edit(&snapshot.atoms, false, false);
+    let error = snapshot.source.preview_movie(&path, &edit).unwrap_err();
+    assert!(error.to_string().contains("ambiguous"), "{error}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn logical_readback_requires_reader_agreement_and_the_same_stage_at_publication() {
+    use frontload::metadata::{
+        Value as Row, Values,
+        tagform::{Provider, Snapshot, WritePlan},
+    };
+    struct Missing;
+    impl Provider for Missing {
+        fn xmp(&self, _: &Path) -> Result<Values, frontload::Cause> {
+            Ok(Values::new())
+        }
+        fn format_tags(&self, _: &Path) -> Result<Values, frontload::Cause> {
+            Ok(Values::new())
+        }
+    }
+    let path = temp("profile-stage.mp4");
+    roomy(&path, Brand::Mp4);
+    tags::write(&path, &[text(System::Mdta, "title", "original")]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let snapshot = Snapshot::read_with_native_xmp(&path, None).unwrap();
+    let plan = WritePlan::new(&Values::new(), &Values::from([("title".into(), Row::text("original"))]));
+    let tx = snapshot.source.begin_edit(&path).unwrap();
+    std::fs::copy(&path, tx.output()).unwrap();
+    let error = tx.verify_metadata(&plan, Some(&Missing)).unwrap_err();
+    assert!(error.to_string().contains("independent format tags"), "{error}");
+    tx.verify_metadata(&plan, None).unwrap();
+    // Same bytes, different revision. Raw comparison alone would accept this.
+    let replacement = tx.output().with_extension("replacement");
+    std::fs::copy(&path, &replacement).unwrap();
+    std::fs::rename(replacement, tx.output()).unwrap();
+    let error = tx.publish(plan.atoms(), plan.xmp(), false).unwrap_err();
+    assert!(error.to_string().contains("changed after metadata verification"), "{error}");
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}

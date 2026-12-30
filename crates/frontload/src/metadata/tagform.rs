@@ -7,6 +7,7 @@ pub use super::movie::{MovieEdit, MovieRoute, REWRITE_ONLY_KEYS, RewriteReason};
 pub use super::snapshot::{MKV_PROPERTIES, Provider, Snapshot, Source};
 pub use super::transaction::Transaction;
 pub use super::transfer::{CloneSelection, MatroskaConversion, MetadataLoss, device_key, row};
+pub use super::write_plan::{WritePlan, can_update_in_place};
 use super::{Field, Shape, Value, Values, atom_text, xmp_values};
 use std::collections::BTreeMap;
 
