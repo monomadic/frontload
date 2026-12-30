@@ -1,6 +1,6 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M9 and M15 are complete. M10–M14 are [planned](#roadmap-for-m10-through-m15).**
+**M1–M10 and M15 are complete. M11–M14 are [planned](#roadmap-for-m10-through-m15).**
 
 Frontload handles metadata reads, edits, byte comparisons, raw restoration,
 field clones and conversion mapping. Tagform still owns CLI policy,
@@ -475,7 +475,7 @@ cuts, network storage and live terminal font rendering remain untested.
 
 ## Roadmap for M10 through M15
 
-Start with M10 and M11 to remove duplicated container and write rules.
+M10 moved the movie parser into Frontload. M11 covers shared write rules.
 M12 supplies the native stream inventory for M13. M14 extends the XMP
 editor delivered in M8. M15 shipped independently using the existing
 byte diff and transaction.
@@ -489,16 +489,39 @@ checks in the optional integration suite.
 
 ## M10 — Movie layout and timestamps
 
-**Planned · High priority.** Move the remaining MP4/MOV atom walk from
-Tagform's `src/tags/atoms.rs` into Frontload. Expose faststart, tail
-`moov`, fragmented and inconclusive layouts to the preview. Read the
-movie creation and modification times and restore them on the staged
-remux in `mvhd`, `tkhd` and `mdhd`.
+**Complete.** Tagform now uses Frontload for layout previews, faststart
+checks and capture time restoration. The former `src/tags/atoms.rs` parser
+and header patcher are gone. Tagform keeps the disk space check with its
+other preflight checks.
 
-Compare both faststart settings against existing plans. Test 32-bit and
-64-bit time fields, unset dates, truncated boxes and repeated remuxes.
-Read back every affected header and check that no extra `creation_time`
-tag appears. Remove Tagform's duplicate parser and header patching.
+### M10 results
+
+Frontload [`43914a8`](https://github.com/monomadic/frontload/commit/43914a830f1325e3e12783a5847bd77147c6e117)
+and Tagform [`f36bdc0`](https://github.com/monomadic/tagform/commit/f36bdc059cd40116f7656f009a9ac233e85ed46f)
+share the [movie header API](README.md#movie-layout-and-timestamps).
+
+* `mp4::layout` inspects the full top-level chain, including fragments
+  after the first media box. Missing, malformed or duplicate movie indexes
+  cannot establish faststart. The scan stops at 100,000 top-level boxes.
+* `mp4::movie_times` reads both raw `mvhd` dates. The reader limits the
+  movie box to 128 MiB. `Transaction::restore_movie_times` checks the
+  private remux before writing. It applies the source movie's pair to
+  every `mvhd`, `tkhd` and `mdhd`, including zero fields. It verifies
+  the result immediately and publication repeats the check after XMP.
+* Mixed 32-bit and 64-bit fields, extended headers, unset timestamps,
+  duplicate headers and truncation were tested. A timestamp too large
+  for any header left the entire stage untouched. Changing just one
+  media header after restoration blocked publication.
+* Both faststart settings produced the expected plans for front, tail
+  and fragmented fixtures. Two consecutive FFmpeg remuxes preserved
+  the camera date without promoting `creation_time` to a stored key.
+  The integration test uses a disposable XMP-free fixture to exercise
+  the remux twice. The ordinary second edit uses the native writer.
+
+Frontload and the three affected container crates passed 248 tests.
+Tagform passed 315 tests without external tools and 364 with integrations.
+The external corpus and real-media checks stayed opt-in. The 25-field
+replay passed and all ten offscreen captures matched M15.
 
 ## M11 — Write eligibility and verification
 

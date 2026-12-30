@@ -154,6 +154,14 @@ a missing record. An unreadable input or a selected box or element over
 128 MiB returns an error. Use `verify` separately for packets and structural
 inventory. The comparison never writes to either input.
 
+## Movie layout and timestamps
+
+`mp4::layout(path)` reports `FastStart`, `MoovAtEnd`, `Fragmented` or
+`Inconclusive`. It checks top-level box order. Use `check` for layout policy
+and `mp4::validate` for structural checks. `mp4::movie_times(path)?` reads
+the raw creation and modification times from `mvhd` in seconds since
+1904-01-01 UTC. Zero means unset.
+
 ## Tagform field edits
 
 Use [`frontload::metadata::tagform`](crates/frontload/src/metadata/tagform.rs)
@@ -170,10 +178,16 @@ dependency.
 2. Use `lookup` and `dispute` to display values and disagreements. Check
    `conflicts` on staged fields and expand them with `keys`. Preview the
    result with `Source::preview_movie` or `Source::preview_matroska` on the
-   same file revision. A pending journal needs separate recovery.
+   same file revision. Use `mp4::layout(path).is_faststart()` to decide
+   whether a requested faststart layout needs an index move. A pending
+   journal needs separate recovery.
 3. For a staged edit, call `Source::begin_edit`. Use `Transaction::movie`
    or `Transaction::matroska` for native edits. A Matroska result of
-   `false` means no change. After a movie rewrite or external remux, call
+   `false` means no change. After an external movie remux, call
+   `Transaction::restore_movie_times()` before any XMP work. This writes
+   the source movie's two timestamps to the private copy's movie, track
+   and media headers. Publication with `remux = true` checks them again.
+   After a movie rewrite or external remux, call
    `Transaction::movie_xmp` with the property edits. An empty list restores
    the original packet unchanged. Use `movie_xmp_with` to supply a writer
    for custom properties. Read back the requested values before publishing.
