@@ -1,5 +1,5 @@
 //! Compatibility routes for MP4/MOV edits (TAGFORM-MIGRATION.md, M4).
-//! The client reports its ExifTool capabilities. Never pick a bare remux
+//! The client supplies its existing-key policy. Never pick a bare remux
 //! for a movie carrying XMP or a request that creates its first property.
 
 use super::Values;
@@ -72,4 +72,105 @@ impl Source {
         }
         Ok(route)
     }
+}
+
+// Edit only the existing file-wide text item. A format-level alias is not
+// enough to identify the underlying table, type, language or track.
+pub(super) fn update(path: &Path, atoms: &[(String, String)]) -> Result<Vec<(String, String)>, Cause> {
+    use crate::tags::{self, Change, Scope, System, Value};
+    if atoms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (tags, info) = tags::mp4::read_movie(path, true)?;
+    if info.ambiguous {
+        return Err("ambiguous movie metadata".into());
+    }
+    let names = tags::Names::default();
+    let mut changes = Vec::new();
+    let mut stored = Vec::new();
+    for (name, text) in atoms {
+        let mut candidates = tags.tags.iter().filter(|t| {
+            t.scope == Scope::File
+                && match t.system {
+                    System::Mdta => t.key.eq_ignore_ascii_case(name),
+                    System::Udta | System::Ilst => names.common(t.system, &t.key) == Some(name.as_str()),
+                    _ => false,
+                }
+        });
+        let item = candidates.next().ok_or_else(|| format!("no existing movie text item for {name}"))?;
+        if candidates.next().is_some() || !matches!(item.value, Value::Text(_)) || stored.iter().any(|(key, _)| key == &item.key) {
+            return Err(format!("ambiguous or non-text movie item {name}").into());
+        }
+        if item.system != System::Udta {
+            let (_, hl, _) = crate::mp4::boxes::header(&item.raw, item.raw.len() as u64)?;
+            let children = crate::mp4::boxes::parse(&item.raw[hl..])?;
+            if !matches!(children.as_slice(), [data] if &data.kind == b"data" && data.payload().starts_with(&[0, 0, 0, 1, 0, 0, 0, 0])) {
+                return Err(format!("cannot safely replace qualified movie item {name}").into());
+            }
+        }
+        let (system, scope, key) = (item.system, Scope::File, item.key.clone());
+        stored.push((key.clone(), text.clone()));
+        changes.push(if text.is_empty() {
+            Change::Remove { system, scope, key }
+        } else {
+            Change::Set { system, scope, key, value: Value::Text(text.clone()) }
+        });
+    }
+    replace_moov(path, &|body, family| tags::mp4::edit_moov(body, &changes, family))?;
+    Ok(stored)
+}
+
+// This file is the private stage. Use its original moov offset and spare
+// space whenever possible. A tail moov can grow without relocating media.
+pub(super) fn replace_moov(path: &Path, edit: &impl Fn(&[u8], crate::tags::Family) -> crate::tags::Result<Vec<u8>>) -> Result<(), Cause> {
+    use crate::mp4::{
+        boxes,
+        edit::{self, Mp4Edit},
+    };
+    use std::os::unix::fs::FileExt;
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let tops = boxes::top_level(&mut file)?;
+    let mut movies = tops.iter().enumerate().filter(|(_, t)| &t.kind == b"moov");
+    let (i, moov) = movies.next().ok_or("missing moov")?;
+    if movies.next().is_some() {
+        return Err("ambiguous moov".into());
+    }
+    let raw = boxes::read_at(&mut file, moov.offset, moov.size)?;
+    let (_, hl, _) = boxes::header(&raw, moov.size)?;
+    let body = edit(&raw[hl..], boxes::family(&mut file, &tops)?)?;
+    if body == raw[hl..] {
+        return Ok(());
+    }
+    let mut bytes = boxes::Bx::leaf(b"moov", &body).bytes();
+    let mut at = moov.offset;
+    let end = at + moov.size + tops[i + 1..].iter().take_while(|t| &t.kind == b"free").map(|t| t.size).sum::<u64>();
+    let tail = end == file.metadata()?.len();
+    let fits = |space: u64| space == bytes.len() as u64 || space >= bytes.len() as u64 + 8;
+    if !tail && !fits(end - at) && i > 0 && &tops[i - 1].kind == b"free" && tops[i - 1].size <= 64 * 1024 * 1024 {
+        at = tops[i - 1].offset;
+    }
+    if !tail && !fits(end - at) {
+        if tops.iter().any(|t| &t.kind == b"moof") {
+            return Err("cannot resize metadata without moving movie fragments".into());
+        }
+        // Only the ordinary offset-aware writer may move media. The
+        // journal size limit still applies to the resulting changed bytes.
+        drop(file);
+        edit::place(path, &|b, f, _| {
+            let edited = edit(b, f)?;
+            Ok(Mp4Edit { body: Box::new(move |_| Ok(edited.clone())), samples: vec![] })
+        })?;
+        return Ok(());
+    }
+    if !tail && end - at > bytes.len() as u64 {
+        let free = end - at - bytes.len() as u64;
+        boxes::put_header(&mut bytes, b"free", free - 8);
+        // Clear any former metadata now covered by free space.
+        bytes.resize(bytes.len().max((moov.offset + moov.size - at) as usize), 0);
+    }
+    file.write_all_at(&bytes, at)?;
+    if tail {
+        file.set_len(at + bytes.len() as u64)?;
+    }
+    Ok(())
 }

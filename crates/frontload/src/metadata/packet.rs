@@ -3,10 +3,7 @@
 
 use super::{Inventory, Span, xmp};
 use crate::Cause;
-use crate::mp4::{
-    boxes::{self, Bx},
-    edit::{self, Mp4Edit},
-};
+use crate::mp4::boxes::{self, Bx};
 use crate::tags::{Family, mp4::XMP_UUID};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -21,7 +18,7 @@ pub(super) fn payload(raw: &[u8]) -> Result<&[u8], Cause> {
     }
 }
 
-fn packet(path: &Path) -> Result<Option<Span>, Cause> {
+pub(super) fn packet(path: &Path) -> Result<Option<Span>, Cause> {
     let inventory = Inventory::read(path)?;
     if let Some(reason) = inventory.incomplete {
         return Err(reason.into());
@@ -64,12 +61,11 @@ pub(super) fn stage(source: &Path, path: &Path, changes: &[(String, Vec<String>)
         }
     }
     if mov {
-        edit::place(path, &|body, _, _| {
+        super::movie::replace_moov(path, &|body, _| {
             let mut kids = boxes::parse(body)?;
             let udta = boxes::child(&mut kids, b"udta", 0)?;
             boxes::put(udta, |b| &b.kind == b"XMP_", Some(Bx::leaf(b"XMP_", &xml)));
-            let body: Vec<_> = kids.iter().flat_map(Bx::bytes).collect();
-            Ok(Mp4Edit { body: Box::new(move |_| Ok(body.clone())), samples: vec![] })
+            Ok(kids.iter().flat_map(Bx::bytes).collect())
         })?;
     } else {
         uuid(path, current, &xml)?;

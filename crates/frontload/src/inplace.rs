@@ -1,7 +1,7 @@
 //! Safe write in place: change a few bytes of a file so that a failure part-way, even a power
 //! cut or a drive pulled out, never leaves it damaged.
 //!
-//! An edit here never changes the file's length. It overwrites bytes that are already there,
+//! Public patches never change the file's length. They overwrite bytes that are already there,
 //! such as a tag growing into the spare room beside it. Two methods, picked per file:
 //!
 //! - **Clone and swap**, where the file system can clone a file without copying its data (APFS,
@@ -16,6 +16,8 @@
 //! A flush is [`File::sync_all`], which on macOS asks the drive to empty its own cache too
 //! (`F_FULLFSYNC`), not only the kernel's.
 //!
+//! A verified movie transaction may also resize the tail. Its journal
+//! records both lengths and the original mtime for interrupted updates.
 //! Cooperating editors lock the source from recovery through publication.
 
 use std::ffi::OsString;
@@ -25,6 +27,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use fastmkv::crc::crc32;
+
+pub(crate) mod movie;
 
 const CONTAINER: &[u8; 8] = b"FLMEDIA2";
 const MAGIC: &[u8; 8] = b"FLJRNL02";
@@ -332,7 +336,7 @@ struct Entry {
     new: Vec<u8>,
 }
 
-fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry], container: bool) -> Vec<u8> {
+fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry], container: bool, movie: Option<&movie::Resize>) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(if container { CONTAINER } else { MAGIC });
     b.extend_from_slice(&len.to_le_bytes());
@@ -345,13 +349,23 @@ fn encode(len: u64, meta: &fs::Metadata, entries: &[Entry], container: bool) -> 
         b.extend_from_slice(&e.old);
         b.extend_from_slice(&e.new);
     }
+    if let Some(resize) = movie {
+        resize.encode(&mut b);
+    }
     let sum = crc32(&b);
     b.extend_from_slice(&sum.to_le_bytes());
     b
 }
 
-/// The file length and entries of a journal, or `None` when it was cut short or is not one.
-fn decode(b: &[u8]) -> Option<(u64, u64, u64, Vec<Entry>)> {
+struct Journal {
+    len: u64,
+    dev: u64,
+    ino: u64,
+    entries: Vec<Entry>,
+    resize: Option<movie::Resize>,
+}
+
+fn decode(b: &[u8]) -> Option<Journal> {
     let (body, sum) = b.split_at_checked(b.len().checked_sub(4)?)?;
     if crc32(body).to_le_bytes() != sum || (body.get(..8)? != MAGIC && body.get(..8)? != CONTAINER) {
         return None;
@@ -374,7 +388,8 @@ fn decode(b: &[u8]) -> Option<(u64, u64, u64, Vec<Entry>)> {
         let new = take(n)?.to_vec();
         entries.push(Entry { offset, old, new });
     }
-    Some((len, dev, ino, entries))
+    let resize = if at == body.len() { None } else { Some(movie::Resize::decode(&body[at..])?) };
+    Some(Journal { len, dev, ino, entries, resize })
 }
 
 fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>, container: bool) -> Result<()> {
@@ -382,7 +397,7 @@ fn by_journal(path: &Path, patches: &[Patch], len: u64, stop: Option<Stop>, cont
     let olds = current(&f, patches)?;
     let entries: Vec<Entry> = patches.iter().zip(olds).map(|(p, old)| Entry { offset: p.offset, old, new: p.bytes.clone() }).collect();
     let journal = journal_path(path);
-    let bytes = encode(len, &f.metadata()?, &entries, container);
+    let bytes = encode(len, &f.metadata()?, &entries, container, None);
     {
         let mut j = OpenOptions::new().write(true).create_new(true).open(&journal)?;
         if stop == Some(Stop::HalfJournal) {
@@ -470,8 +485,30 @@ pub(crate) fn lock_current(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Explicit recovery for a verified movie transaction. Leave unrecognised,
+/// damaged and older journals in place for their original recovery path.
+pub fn recover_movie(path: &Path) -> Result<Recovery> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(Error::Patches("recovery requires a regular file".into()));
+    }
+    let _guard = lock_current(path)?;
+    recover_journal(path, true)
+}
+
 fn recover_locked(path: &Path) -> Result<Recovery> {
+    recover_journal(path, false)
+}
+
+fn recover_journal(path: &Path, movie_only: bool) -> Result<Recovery> {
     let journal = journal_path(path);
+    if movie_only {
+        match journal.symlink_metadata() {
+            Ok(m) if !m.is_file() || m.len() > 129 * 1024 * 1024 => return Err(Error::ForeignJournal(journal)),
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Recovery::Clean),
+            Err(e) => return Err(e.into()),
+        }
+    }
     let mut bytes = Vec::new();
     match File::open(&journal) {
         Ok(mut j) => j.read_to_end(&mut bytes)?,
@@ -482,14 +519,28 @@ fn recover_locked(path: &Path) -> Result<Recovery> {
     if bytes.starts_with(b"FLJRNL01") {
         return Err(Error::ForeignJournal(journal));
     }
-    let Some((len, dev, ino, entries)) = decode(&bytes) else {
+    let Some(Journal { len, dev, ino, entries, resize }) = decode(&bytes) else {
+        // Movie journals are published atomically. A damaged trailer
+        // may be the only way to recover a partially resized file.
+        if movie_only || bytes.starts_with(CONTAINER) {
+            return Err(Error::ForeignJournal(journal));
+        }
         // The file is only written once the whole journal is on disk.
         fs::remove_file(&journal)?;
         sync_dir(path)?;
         return Ok(Recovery::Discarded);
     };
+    if movie_only && resize.is_none() {
+        return Err(Error::ForeignJournal(journal));
+    }
     let f = OpenOptions::new().read(true).write(true).open(path)?;
     let meta = f.metadata()?;
+    if let Some(resize) = resize {
+        if (meta.dev(), meta.ino()) != (dev, ino) || !bytes.starts_with(CONTAINER) {
+            return Err(Error::ForeignJournal(journal));
+        }
+        return movie::recover(path, &f, len, &entries, &resize);
+    }
     if (meta.len(), meta.dev(), meta.ino()) != (len, dev, ino) {
         return Err(Error::ForeignJournal(journal));
     }
@@ -569,6 +620,93 @@ mod tests {
         assert!(result.success());
         drop(guard);
         assert!(begin(&p).is_ok());
+    }
+
+    #[test]
+    fn mixed_movie_edits_recover_both_lengths_and_keep_links_and_mtime() {
+        use crate::{edit, metadata::tagform::Snapshot, tags};
+        let (path, _) = file("movie-journal.mp4");
+        sample_movie(&path);
+        tags::write(
+            &path,
+            &[tags::Change::Set {
+                system: tags::System::Mdta,
+                scope: tags::Scope::File,
+                key: "title".into(),
+                value: tags::Value::Text("Old".into()),
+            }],
+        )
+        .unwrap();
+        let source = Snapshot::read_with_native_xmp(&path, None).unwrap().source;
+        let old = fs::read(&path).unwrap();
+        let tx = source.begin_edit(&path).unwrap();
+        let atoms = [("title".into(), "New title".into())];
+        let xmp = [("XMP-dc:Title".into(), vec!["New title".into()])];
+        tx.movie_in_place(
+            &atoms,
+            &xmp,
+            |_| panic!("provider"),
+            |out| {
+                let result = Snapshot::read_with_native_xmp(out, None)?;
+                assert_eq!(result.atoms["title"], crate::metadata::Value::text("New title"));
+                assert_eq!(result.xmp.unwrap()["XMP-dc:Title"], crate::metadata::Value::text("New title"));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let new = fs::read(&path).unwrap();
+        assert!(new.len() > old.len());
+        let stage = Stage::beside(&path).unwrap();
+        let link = stage.path.with_extension("link");
+        fs::hard_link(&path, &link).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::new(800000000, 456123000);
+        for (before, after) in [(&old, &new), (&new, &old)] {
+            for stop in [Stop::AfterJournal, Stop::HalfPatch, Stop::BeforeDelete] {
+                fs::write(&path, before).unwrap();
+                fs::write(&stage.path, after).unwrap();
+                let guard = lock_current(&path).unwrap();
+                guard.set_modified(time).unwrap();
+                let id = edit::identity(&path).unwrap();
+                movie::commit(&path, &guard, &stage.path, id, edit::identity(&stage.path).unwrap(), Some(stop)).unwrap();
+                drop(guard);
+                assert!(Snapshot::read_with_native_xmp(&path, None).is_err());
+                if stop == Stop::HalfPatch {
+                    let torn = fs::read(&path).unwrap();
+                    assert!(torn != *before && torn != *after);
+                }
+                let complete = stop == Stop::BeforeDelete;
+                assert_eq!(recover_movie(&path).unwrap(), if complete { Recovery::Completed } else { Recovery::RolledBack });
+                assert_eq!(fs::read(&link).unwrap(), *if complete { after } else { before });
+                assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+                assert_eq!(recover_movie(&path).unwrap(), Recovery::Clean);
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_movie_journal_rejects_unrelated_bytes() {
+        let (path, _) = file("foreign-movie.mp4");
+        sample_movie(&path);
+        let stage = Stage::beside(&path).unwrap();
+        fs::copy(&path, &stage.path).unwrap();
+        let mut tail = OpenOptions::new().append(true).open(&stage.path).unwrap();
+        tail.write_all(b"\0\0\0\x08free").unwrap();
+        let guard = lock_current(&path).unwrap();
+        movie::commit(
+            &path,
+            &guard,
+            &stage.path,
+            crate::edit::identity(&path).unwrap(),
+            crate::edit::identity(&stage.path).unwrap(),
+            Some(Stop::HalfPatch),
+        )
+        .unwrap();
+        guard.write_all_at(&[99], guard.metadata().unwrap().len() - 1).unwrap();
+        drop(guard);
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(recover_movie(&path), Err(Error::ForeignJournal(_))));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(journal_path(&path).exists());
     }
 
     #[test]
@@ -756,7 +894,7 @@ mod tests {
     #[test]
     fn a_journal_for_another_file_length_is_left_alone() {
         let (p, _) = file("foreign");
-        fs::write(journal_path(&p), encode(5, &fs::metadata(&p).unwrap(), &[], false)).unwrap();
+        fs::write(journal_path(&p), encode(5, &fs::metadata(&p).unwrap(), &[], false, None)).unwrap();
         assert!(matches!(recover(&p), Err(Error::ForeignJournal(_))));
         assert!(journal_path(&p).exists());
         fs::remove_file(journal_path(&p)).unwrap();

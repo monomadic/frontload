@@ -121,10 +121,60 @@ impl Transaction {
         self.check()
     }
 
+    /// Verify the entire edit on a private copy before updating the locked
+    /// inode. Both the native atom writer and a custom XMP provider operate
+    /// only on that copy. The caller independently checks the requested values.
+    pub fn movie_in_place(
+        self,
+        atoms: &[(String, String)],
+        properties: &[(String, Vec<String>)],
+        custom: impl FnOnce(&Path) -> Result<(), Cause>,
+        verify: impl FnOnce(&Path) -> Result<(), Cause>,
+    ) -> Result<(), Cause> {
+        self.check()?;
+        if crate::probe::sniff(&mut File::open(&self.path)?)? {
+            return Err("movie edits require MP4 or MOV".into());
+        }
+        if self.output().try_exists()? {
+            return Err("stage already exists".into());
+        }
+        reflink_copy::reflink_or_copy(&self.path, self.output())?;
+        if !properties.is_empty() {
+            self.movie_xmp_with(properties, custom)?;
+        }
+        let mut tx = self;
+        let output = tx.output();
+        if !output.symlink_metadata()?.is_file() || edit::identity(output)?[..2] == tx.original[..2] {
+            return Err("invalid movie staging output".into());
+        }
+        let packet = || Ok::<_, Cause>(super::packet::packet(output)?.map(|s| s.bytes));
+        let expected = packet()?;
+        let stored = super::movie::update(output, atoms)?;
+        let verified = edit::identity(output)?;
+        if packet()? != expected {
+            return Err("atom edit changed the XMP packet".into());
+        }
+        verify(output)?;
+        // The atom pass changed the stage revision after XMP was verified.
+        // Its exact packet has just been checked against that first pass.
+        tx.verified_xmp.take();
+        tx.publish_checked(&stored, properties, false, Some(verified))
+    }
+
     /// Verify the final provider output against the original, including
     /// unknown and targeted records. The caller verifies requested values
     /// with its own readers while the original is still locked.
     pub fn publish(self, atoms: &[(String, String)], properties: &[(String, Vec<String>)], remux: bool) -> Result<(), Cause> {
+        self.publish_checked(atoms, properties, remux, None)
+    }
+
+    fn publish_checked(
+        self,
+        atoms: &[(String, String)],
+        properties: &[(String, Vec<String>)],
+        remux: bool,
+        in_place: Option<edit::Identity>,
+    ) -> Result<(), Cause> {
         self.check()?;
         let report = super::diff(&self.path, self.output())?;
         if report.incomplete.iter().any(Option::is_some) {
@@ -140,6 +190,15 @@ impl Transaction {
                     return Err(format!("unplanned key table change at {}", d.path).into());
                 }
             }
+            if in_place.is_some()
+                && d.path.starts_with("/moov[0]/udta[0]/%A9")
+                && d.left
+                    .iter()
+                    .chain(&d.right)
+                    .all(|r| r.data.bytes.get(4..8).is_some_and(|kind| atoms.iter().any(|(key, _)| key == &crate::mp4::boxes::latin1(kind))))
+            {
+                continue;
+            }
             if !(permitted(d, atoms, properties, remux) || (remux && moved_text(d, &report, atoms))) {
                 return Err(format!("unexpected metadata change at {}", d.path).into());
             }
@@ -147,19 +206,33 @@ impl Transaction {
         if remux && crate::chapters::read(&self.path)?.marks() != crate::chapters::read(self.output())?.marks() {
             return Err("remux changed chapters".into());
         }
-        self.finish(|| Ok(()), &|p| {
-            (remux && remux_structure(p))
-                || p.starts_with("Tags/")
-                || p == "Tags"
-                || p == "Info/7BA9"
-                || p.contains("/meta/")
-                || p.contains("/uuid:")
-                || p.ends_with("/XMP_")
-                || p.starts_with("uuid:")
-        })
+        self.finish_checked(
+            || Ok(()),
+            &|p| {
+                (remux && remux_structure(p))
+                    || p.starts_with("Tags/")
+                    || p == "Tags"
+                    || p == "Info/7BA9"
+                    || p.contains("/meta/")
+                    || p.contains("/uuid:")
+                    || p.ends_with("/XMP_")
+                    || p.starts_with("uuid:")
+                    || (in_place.is_some() && p.strip_prefix("moov/udta/").is_some_and(|name| atoms.iter().any(|(key, _)| key == name)))
+            },
+            in_place,
+        )
     }
 
     pub(super) fn finish(self, source_check: impl FnOnce() -> Result<(), Cause>, expected: &dyn Fn(&str) -> bool) -> Result<(), Cause> {
+        self.finish_checked(source_check, expected, None)
+    }
+
+    fn finish_checked(
+        self,
+        source_check: impl FnOnce() -> Result<(), Cause>,
+        expected: &dyn Fn(&str) -> bool,
+        in_place: Option<edit::Identity>,
+    ) -> Result<(), Cause> {
         self.check()?;
         let output = self.output();
         if !output.symlink_metadata()?.is_file() {
@@ -172,13 +245,25 @@ impl Transaction {
         if crate::probe::sniff(&mut File::open(&self.path)?)? != crate::probe::sniff(&mut File::open(output)?)? {
             return Err("edit changed the container family".into());
         }
-        inplace::validate_container(output)?;
+        if in_place.is_some() {
+            inplace::movie::validate_stage(&self.path, output)?;
+        } else {
+            inplace::validate_container(output)?;
+        }
         let comparison = crate::verify::verify_except(&self.path, output, expected)?;
         if !comparison.lossless() {
             return Err(format!("copy verification failed: {:?}", comparison.differences).into());
         }
         if edit::identity(output)? != revision {
             return Err("output changed during verification".into());
+        }
+        if let Some(verified) = in_place {
+            if verified != revision {
+                return Err("movie changed during independent verification".into());
+            }
+            self.check()?;
+            inplace::movie::commit(&self.path, &self.lock, output, self.original, verified, None)?;
+            return Ok(());
         }
         File::open(output)?.set_modified(self.lock.metadata()?.modified()?)?;
         self.check()?;
