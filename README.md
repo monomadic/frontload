@@ -192,7 +192,9 @@ separate output and checks layout. The client handles media copying,
 stream losses, consent and final publication. To copy exact stored records,
 use `metadata::diff` and `metadata::restore` for compatible Matroska,
 MP4 or MOV groups.
-See the [tested routes and limits](TAGFORM-MIGRATION.md#m9-results).
+See the [tested edit routes](TAGFORM-MIGRATION.md#m9-results) and the
+[M10–M15 roadmap](TAGFORM-MIGRATION.md#roadmap-for-m10-through-m15) for
+planned provider changes and shipped restoration support.
 
 ## Trims
 

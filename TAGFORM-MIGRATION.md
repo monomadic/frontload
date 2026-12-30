@@ -1,8 +1,10 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M9 and M15 complete.** Frontload handles metadata reads, edits, byte
-comparisons, raw restoration, field clones and conversion mapping. Tagform still
-owns CLI policy, provider commands and stream copying. See the
+**M1–M9 and M15 are complete. M10–M14 are [planned](#roadmap-for-m10-through-m15).**
+
+Frontload handles metadata reads, edits, byte comparisons, raw restoration,
+field clones and conversion mapping. Tagform still owns CLI policy,
+provider commands and stream copying. See the
 [public API](README.md#tagform-field-edits) and [tested limits](#m15-results).
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
@@ -471,12 +473,91 @@ would move fragments was refused. Unsupported XMP still uses ExifTool.
 Local tests simulated interruptions on generated files. Physical power
 cuts, network storage and live terminal font rendering remain untested.
 
+## Roadmap for M10 through M15
+
+Start with M10 and M11 to remove duplicated container and write rules.
+M12 supplies the native stream inventory for M13. M14 extends the XMP
+editor delivered in M8. M15 shipped independently using the existing
+byte diff and transaction.
+
+The goal is to read, preview, edit, clone, compare, restore and convert
+metadata through Frontload's Rust API. Keep Tagform responsible for the
+form, CLI, multi-file edits, undo, imports, filenames, confirmation and
+progress. Thumbnail extraction is separate. Keep default tests tool-free
+with stored fixtures. Use ffprobe, FFmpeg and ExifTool for independent
+checks in the optional integration suite.
+
+## M10 — Movie layout and timestamps
+
+**Planned · High priority.** Move the remaining MP4/MOV atom walk from
+Tagform's `src/tags/atoms.rs` into Frontload. Expose faststart, tail
+`moov`, fragmented and inconclusive layouts to the preview. Read the
+movie creation and modification times and restore them on the staged
+remux in `mvhd`, `tkhd` and `mdhd`.
+
+Compare both faststart settings against existing plans. Test 32-bit and
+64-bit time fields, unset dates, truncated boxes and repeated remuxes.
+Read back every affected header and check that no extra `creation_time`
+tag appears. Remove Tagform's duplicate parser and header patching.
+
+## M11 — Write eligibility and verification
+
+**Planned · High priority.** Move the remaining rules in Tagform's
+`src/tags/plan.rs` and `src/tags/write.rs` into the shared profile.
+Frontload should decide which keys can be updated, which bookkeeping
+tags to clear and how staged XMP sets and clears combine with existing
+values. Use the same decisions for preview, execution and read-back.
+
+Check set, clear and unchanged fields across native writes and remuxes.
+Preserve custom keys and unrelated XMP. Reject stale plans, ambiguous
+targets and mismatched values before publication. Keep the raw record
+and packet checks alongside logical verification. Tagform displays the
+chosen method, warnings and refusals.
+
+## M12 — Native metadata and stream inspection
+
+**Planned · High priority.** Replace Tagform's ffprobe calls for format
+tags, header dates, duration, stream inventory and timecode. Frontload
+should report stream order, type, codec, sample entry and attached artwork.
+Distinguish an empty result from a failed or partial scan.
+
+Compare snapshots, conversion loss reports and post-write checks against
+the stored fixtures. Include duplicate keys, cover art, chapter tracks,
+timecode, timed metadata and truncated inputs. Run the same operations
+with ffprobe absent and retain ffprobe comparisons in integration tests.
+
+## M13 — Native remux and Matroska conversion
+
+**Planned · Medium priority.** Use Frontload's movie copy and conversion
+APIs for supported rewrites and MP4/MOV to Matroska transfers. Combine
+M12's stream inventory with the M6 metadata mapping. Report unsupported
+streams and metadata before writing. Frontload's general converter can
+produce sidecars or translate subtitles, so check those behaviors against
+Tagform's single-output contract before enabling a route.
+
+Verify packet bytes, timing, chapters, layout and carried metadata. Test
+dry runs, explicit `--lossy` consent, existing destinations and failures
+before publication. Document any remaining FFmpeg route in the preview.
+Never retry a failed native write through a different backend.
+
+## M14 — Custom XMP properties
+
+**Planned · Medium priority.** Extend the native XMP reader and editor
+to custom properties currently handled by ExifTool. Resolve names by
+namespace URI and local name. Preserve list order, language alternatives
+and unrelated packet bytes. Refuse ambiguous or unsupported edits safely.
+
+Compare custom reads, sets and clears with ExifTool on disposable fixtures.
+Exercise mixed atom and XMP writes and remuxes without ExifTool installed.
+Once supported operations pass, remove the runtime provider and its
+configuration asset from Tagform's install instructions and packaging.
+Keep independent ExifTool checks opt-in.
+
 ## M15 — Raw movie restoration
 
-Use the existing byte comparison and private copy transaction to restore
-metadata from a source movie to a repaired copy. Share the implementation
-between `StagedRepair::restore` and `tagform restore`. This work depends on
-the M3 diff and M5 transaction and can ship independently of M10–M14.
+**Complete.** `StagedRepair::restore` and `tagform restore` share the
+M3 byte comparison and M5 transaction to restore metadata from a source
+movie to a repaired copy.
 
 ### M15 results
 
