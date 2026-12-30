@@ -36,9 +36,15 @@ pub trait Provider {
 pub struct Source {
     identity: crate::edit::Identity,
     read_only: Option<String>,
+    packet: bool,
 }
 
 impl Source {
+    /// Even an empty XMP wrapper needs protection during a remux.
+    pub fn has_xmp_packet(&self) -> bool {
+        self.packet
+    }
+
     pub fn is_current(&self, path: &Path) -> tags::Result<bool> {
         crate::edit::require_clean(path)?;
         Ok(crate::edit::identity(path)? == self.identity)
@@ -72,7 +78,7 @@ pub struct Snapshot {
     /// element and participates in the file-wide projection below.
     pub tags: Tags,
     pub atoms: Values,
-    /// None for movies read without a provider. Matroska uses the equivalent
+    /// None when property decoding is unavailable. Matroska uses the equivalent
     /// global fields and never calls a movie provider.
     pub xmp: Option<Values>,
 }
@@ -81,8 +87,18 @@ impl Snapshot {
     /// Native reads never start a subprocess. Passing a provider adds
     /// property decoding and the compatibility projection for movie files.
     pub fn read(path: &Path, provider: Option<&dyn Provider>) -> Result<Self, Cause> {
+        Self::load(path, provider, false)
+    }
+
+    /// Decode supported RDF packets directly. A provider can supply unknown
+    /// properties or special format tags. Never turn a failed read into absence.
+    pub fn read_with_native_xmp(path: &Path, provider: Option<&dyn Provider>) -> Result<Self, Cause> {
+        Self::load(path, provider, true)
+    }
+
+    fn load(path: &Path, provider: Option<&dyn Provider>, native: bool) -> Result<Self, Cause> {
         crate::edit::require_clean(path)?;
-        let mut source = Source { identity: crate::edit::identity(path)?, read_only: None };
+        let mut source = Source { identity: crate::edit::identity(path)?, read_only: None, packet: false };
         let (tags, atoms, xmp) = if crate::probe::sniff(&mut File::open(path)?)? {
             let (tags, atoms, xmp) = match fastmkv::open(path) {
                 Ok(m) => {
@@ -100,13 +116,31 @@ impl Snapshot {
         } else {
             let (tags, hints) = tags::mp4::read_movie(path, true)?;
             let (mut atoms, special) = movie(&tags);
-            let xmp = if let Some(reader) = provider {
-                if hints.ambiguous || conflicting_items(&tags) {
-                    source.read_only = Some("ambiguous movie metadata, resolve duplicate boxes or keys before editing".into());
-                }
-                if hints.special || special || hints.ambiguous {
+            let mut packets = tags.tags.iter().filter(|t| t.system == System::Xmp);
+            let packet = packets.next();
+            source.packet = packet.is_some();
+            let ambiguous = hints.ambiguous || conflicting_items(&tags) || packets.next().is_some() || packet.is_some_and(|t| t.scope != Scope::File);
+            if ambiguous {
+                source.read_only = Some("ambiguous movie metadata, resolve duplicate boxes or keys before editing".into());
+            }
+            if hints.special || special || hints.ambiguous {
+                if let Some(reader) = provider {
                     atoms = reader.format_tags(path)?;
+                } else {
+                    source.read_only = Some("incomplete movie format tags".into());
                 }
+            }
+            let xmp = if native && !ambiguous {
+                match packet {
+                    None => Some(Values::new()),
+                    Some(t) => super::xmp::project(super::packet::payload(&t.raw)?)?,
+                }
+            } else {
+                None
+            };
+            let xmp = if let Some(values) = xmp {
+                Some(values)
+            } else if let Some(reader) = provider {
                 let mut properties = reader.xmp(path)?;
                 properties.remove("SourceFile");
                 properties.remove("XMP-x:XMPToolkit");
@@ -146,10 +180,8 @@ fn matroska<'a>(raw: &[fastmkv::TagsAt], title: Option<String>, globals: impl It
 // have no authoritative winner. Track-local values are independent.
 fn conflicting_items(tags: &Tags) -> bool {
     let mut seen = std::collections::HashMap::new();
-    let mut packet = false;
     for t in tags.tags.iter().filter(|t| t.scope == Scope::File) {
         match t.system {
-            System::Xmp if std::mem::replace(&mut packet, true) => return true,
             System::Mdta | System::Ilst => {
                 let payload = t.raw.get(8..).unwrap_or_default();
                 if seen.insert((t.system, t.key.to_ascii_lowercase()), payload).is_some_and(|v| v != payload) {

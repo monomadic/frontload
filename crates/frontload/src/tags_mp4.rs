@@ -57,9 +57,14 @@ pub(crate) fn read_movie(path: &Path, snapshot: bool) -> Result<(Tags, MovieInfo
                 let (_, hl, _) = header(&raw, t.size)?;
                 read_moov(&raw[hl..], &mut tags, &mut info)?;
             }
-            b"uuid" if t.size >= 24 && read_at(&mut f, t.offset + 8, 16)? == XMP_UUID => {
+            b"XMP_" | b"udta" if snapshot => info.ambiguous = true,
+            b"uuid" if t.size >= 24 => {
+                let (_, hl, _) = header(&read_at(&mut f, t.offset, 16)?, t.size)?;
+                if t.size < hl as u64 + 16 || read_at(&mut f, t.offset + hl as u64, 16)? != XMP_UUID {
+                    continue;
+                }
                 let raw = read_at(&mut f, t.offset, t.size)?;
-                let packet = String::from_utf8_lossy(&raw[24..]).into_owned();
+                let packet = String::from_utf8_lossy(&raw[hl + 16..]).into_owned();
                 tags.push(tag(System::Xmp, Scope::File, "XMP", Value::Text(packet), None, raw));
             }
             _ => {}
@@ -81,6 +86,7 @@ fn read_moov(body: &[u8], out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()
                 let end = if p.first() == Some(&1) { 12 } else { 8 };
                 info.special |= p.get(4..end).is_none_or(|t| t.iter().any(|b| *b != 0));
             }
+            _ if misplaced_packet(&b) => info.ambiguous = true,
             b"udta" => read_udta(b.payload(), Scope::File, out, info)?,
             b"meta" => read_meta(&b, Scope::File, out, info)?,
             b"trak" => {
@@ -91,6 +97,7 @@ fn read_moov(body: &[u8], out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()
                             read_udta(k.payload(), scope, out, info)?;
                         }
                         b"meta" => read_meta(&k, scope, out, info)?,
+                        _ if misplaced_packet(&k) => info.ambiguous = true,
                         _ => {}
                     }
                 }
@@ -101,6 +108,11 @@ fn read_moov(body: &[u8], out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()
     Ok(())
 }
 
+// Only a top-level Adobe UUID or moov/udta/XMP_ has a file-wide writer.
+fn misplaced_packet(b: &Bx) -> bool {
+    &b.kind == b"XMP_" || (&b.kind == b"uuid" && b.payload().starts_with(&XMP_UUID))
+}
+
 fn read_udta(p: &[u8], scope: Scope, out: &mut Vec<Tag>, info: &mut MovieInfo) -> Result<()> {
     for b in parse(p)? {
         if &b.kind == b"meta" {
@@ -108,6 +120,8 @@ fn read_udta(p: &[u8], scope: Scope, out: &mut Vec<Tag>, info: &mut MovieInfo) -
         } else if &b.kind == b"XMP_" {
             let packet = String::from_utf8_lossy(b.payload()).into_owned();
             out.push(tag(System::Xmp, scope, "XMP_", Value::Text(packet), None, b.raw.clone()));
+        } else if misplaced_packet(&b) {
+            info.ambiguous = true;
         } else if b.kind[0] == 0xA9 {
             let key = latin1(&b.kind);
             match udta_texts(b.payload()) {

@@ -13,6 +13,7 @@ pub struct Transaction {
     original: edit::Identity,
     stage: inplace::Stage,
     lock: File,
+    verified_xmp: std::cell::OnceCell<edit::Identity>,
 }
 
 impl Source {
@@ -51,7 +52,7 @@ impl Transaction {
         if let Some(ext) = path.extension() {
             stage.path.set_extension(ext);
         }
-        let tx = Self { path: path.into(), original, stage, lock };
+        let tx = Self { path: path.into(), original, stage, lock, verified_xmp: Default::default() };
         tx.check()?;
         Ok(tx)
     }
@@ -93,6 +94,31 @@ impl Transaction {
         let survey = crate::mp4::tags::survey(&self.path)?.ok_or("unsupported native movie layout")?;
         crate::mp4::tags::rewrite(&self.path, self.output(), &survey, writes, faststart)?;
         Ok(())
+    }
+
+    /// Restore the original movie packet with just the requested edits.
+    /// Run after the container writer, including after a destructive remux.
+    pub fn movie_xmp(&self, changes: &[(String, Vec<String>)]) -> Result<(), Cause> {
+        self.movie_xmp_with(changes, |_| Err("unsupported XMP property".into()))
+    }
+
+    /// A custom key outside the profile requires a compatibility writer.
+    /// Restore the original packet first and let that writer handle the whole
+    /// edit on the stage. Never switch writers after a native edit fails.
+    pub fn movie_xmp_with(&self, changes: &[(String, Vec<String>)], custom: impl FnOnce(&Path) -> Result<(), Cause>) -> Result<(), Cause> {
+        self.check()?;
+        let path = self.output();
+        if self.verified_xmp.get().is_some() || !path.symlink_metadata()?.is_file() || edit::identity(path)?[..2] == self.original[..2] {
+            return Err("expected a private, unedited XMP stage".into());
+        }
+        if changes.iter().all(|(key, _)| super::xmp::supported(key)) {
+            super::packet::stage(&self.path, path, changes)?;
+        } else {
+            super::packet::stage(&self.path, path, &[])?;
+            custom(path)?;
+        }
+        self.verified_xmp.set(edit::identity(self.output())?).map_err(|_| "XMP was already staged")?;
+        self.check()
     }
 
     /// Verify the final provider output against the original, including
@@ -140,6 +166,9 @@ impl Transaction {
             return Err("invalid staging output".into());
         }
         let revision = edit::identity(output)?;
+        if self.verified_xmp.get().is_some_and(|id| *id != revision) {
+            return Err("output changed after XMP verification".into());
+        }
         if crate::probe::sniff(&mut File::open(&self.path)?)? != crate::probe::sniff(&mut File::open(output)?)? {
             return Err("edit changed the container family".into());
         }

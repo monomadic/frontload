@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 blake3 = "1"
+roxmltree = "0.21"
 rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 fastmkv = { path = "../fastmkv" }

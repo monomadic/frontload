@@ -702,3 +702,57 @@ fn movie_preview_protects_precise_coordinates_and_conflicting_keys() {
     assert!(s.source.preview_movie(&path, &request).unwrap_err().to_string().contains("ambiguous"));
     assert_eq!(std::fs::read(&path).unwrap(), duplicate);
 }
+
+#[test]
+fn native_packet_creation_recovery_and_removal_preserve_media() {
+    use frontload::metadata::{Value as Row, tagform::Snapshot};
+    for (brand, name) in [(Brand::Mp4, "packet.mp4"), (Brand::Mov, "packet.mov")] {
+        let path = temp(name);
+        roomy(&path, brand);
+        let read = || Snapshot::read_with_native_xmp(&path, None).unwrap();
+        let blank = std::fs::read(&path).unwrap();
+        let changes = [("XMP-xmp:Rating".into(), vec!["5".into()])];
+        let tx = read().source.begin_edit(&path).unwrap();
+        std::fs::copy(&path, tx.output()).unwrap();
+        tx.movie_xmp_with(&changes, |_| panic!("unexpected compatibility call")).unwrap();
+        tx.publish(&[], &changes, false).unwrap();
+        assert_eq!(read().xmp.unwrap()["XMP-xmp:Rating"], Row::text("5"));
+        let stored = std::fs::read(&path).unwrap();
+
+        // Model a muxer that kept the media and discarded every XMP byte.
+        let tx = read().source.begin_edit(&path).unwrap();
+        std::fs::write(tx.output(), &blank).unwrap();
+        tx.movie_xmp(&[]).unwrap();
+        tx.publish(&[], &[], true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), stored);
+
+        let clear = [("XMP-xmp:Rating".into(), vec![])];
+        let tx = read().source.begin_edit(&path).unwrap();
+        std::fs::copy(&path, tx.output()).unwrap();
+        tx.movie_xmp(&clear).unwrap();
+        tx.publish(&[], &clear, false).unwrap();
+        assert!(read().source.has_xmp_packet());
+        assert!(read().xmp.unwrap().is_empty());
+    }
+}
+
+#[test]
+fn extended_uuid_and_duplicate_movie_packets() {
+    use frontload::metadata::{Value as Row, tagform::Snapshot};
+    use std::io::Write;
+    let path = temp("wide-uuid.mp4");
+    roomy(&path, Brand::Mp4);
+    let read = || Snapshot::read_with_native_xmp(&path, None).unwrap();
+    let tx = read().source.begin_edit(&path).unwrap();
+    std::fs::copy(&path, tx.output()).unwrap();
+    tx.movie_xmp(&[("XMP-xmp:Rating".into(), vec!["4".into()])]).unwrap();
+    let packet = tags::read(tx.output()).unwrap().tags.into_iter().find(|t| t.system == System::Xmp).unwrap().raw;
+    drop(tx);
+    let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    f.write_all(b"\0\0\0\x01uuid").unwrap();
+    f.write_all(&(packet.len() as u64 + 8).to_be_bytes()).unwrap();
+    f.write_all(&packet[8..]).unwrap();
+    assert_eq!(read().xmp.unwrap()["XMP-xmp:Rating"], Row::text("4"));
+    f.write_all(&packet).unwrap();
+    assert!(read().source.begin_edit(&path).is_err());
+}

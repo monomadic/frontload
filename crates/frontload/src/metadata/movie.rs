@@ -66,6 +66,10 @@ impl Source {
         }
         let native = crate::mp4::tags::survey(path)?.is_some();
         self.check(path)?;
-        Ok(edit.route(native))
+        let mut route = edit.route(native);
+        if let MovieRoute::Remux { restore_xmp, .. } = &mut route {
+            *restore_xmp |= self.has_xmp_packet();
+        }
+        Ok(route)
     }
 }
