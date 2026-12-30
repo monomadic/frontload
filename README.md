@@ -167,8 +167,13 @@ dependency.
    the original packet unchanged. Use `movie_xmp_with` to supply a writer
    for custom properties. Read back the requested values before publishing.
    `Transaction::publish` checks metadata changes, packets and file identity.
-   For a single external in-place update, hold the handle returned by
-   `Source::lock_in_place` throughout the operation. It provides no rollback.
+4. For an existing-key movie edit, call `Transaction::movie_in_place`
+   instead of publishing by rename. It takes a custom XMP writer and a
+   verification callback. Both receive only the private stage. Frontload
+   journals the verified changes and updates the locked inode. The stage
+   can require a full copy. The changed ranges have a 64 MiB budget.
+   Use `inplace::recover_movie` explicitly after an interrupted operation.
+   The older `Source::lock_in_place` only locks and provides no rollback.
 
 `CloneSelection::changes` gives the field edits for each target.
 `MatroskaConversion` reports metadata losses, writes mapped tags to a
@@ -176,7 +181,7 @@ separate output and checks layout. The client handles media copying,
 stream losses, consent and final publication. To copy exact stored records,
 use `metadata::diff` and `metadata::restore_matroska`. Raw restoration
 supports compatible Matroska tag groups and segment titles only.
-See the [tested routes and limits](TAGFORM-MIGRATION.md#m8-results).
+See the [tested routes and limits](TAGFORM-MIGRATION.md#m9-results).
 
 ## Trims
 

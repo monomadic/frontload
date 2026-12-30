@@ -1,9 +1,9 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M8 complete.** Frontload handles metadata reads, edits, byte comparisons,
+**M1–M9 complete.** Frontload handles metadata reads, edits, byte comparisons,
 Matroska restoration, field clones and conversion mapping. Tagform still
 owns CLI policy, provider commands and stream copying. See the
-[public API](README.md#tagform-field-edits) and [tested limits](#m8-results).
+[public API](README.md#tagform-field-edits) and [tested limits](#m9-results).
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
@@ -428,7 +428,7 @@ cover top-level Adobe UUID and QuickTime `moov/udta/XMP_` packets.
   restoration. All ten offscreen captures matched the pre-M8 run byte for
   byte. The renderer still substitutes placeholders for private font glyphs.
 
-ExifTool still handles unknown properties and the single locked in-place
+At M8 ExifTool still handled unknown properties and the locked in-place
 edit. FFmpeg and ffprobe still handle compatibility remuxes, stream copying
 and independent media checks. See the [M7 table](#compatibility-paths-at-m7)
 for the other layout limits.
@@ -439,3 +439,34 @@ Replace the ExifTool in-place path only after native edits demonstrate
 equivalent inode and extended attribute preservation, independent read-back,
 and recovery from interrupted mixed atom and XMP updates. Compare unsupported
 custom names separately. Preserve the original when a safe edit is unavailable.
+
+### M9 results
+
+Frontload [`a41ba6f`](https://github.com/monomadic/frontload/commit/a41ba6f01bbab6910379f410dc921564ad501769)
+and Tagform [`3fdbf13`](https://github.com/monomadic/tagform/commit/3fdbf13b00f17159c83832985bf34df6fc7f8899)
+use journaled publication for existing movie keys. ffprobe checks the
+proposed atom values. Native XMP edits and any required custom ExifTool
+writes operate on a private clone or copy. The final checks cover raw
+metadata, sample contents and timing, source identity and stage identity.
+
+* Frontload passed 239 tests across the four affected crates. Simulated
+  interruptions covered both file growth and shrinkage after the journal
+  flush, during writes and before journal deletion. Recovery preserved hard
+  links and modification times and refused unrelated changed bytes.
+* Tagform passed 317 tests with no programs on the test search path and
+  365 with integration enabled. Eight focused checks passed without
+  ExifTool. The integration suite independently read atom and XMP values,
+  checked macOS extended attributes and rejected an unknown custom name.
+  Both projects kept their real-media checks opt-in.
+* On disposable media, `tagform recover FILE` restored a partial update,
+  retained a completed update and reported no pending work on repeat.
+  Opening a movie or requesting a dry run never starts recovery.
+* The 25-field CLI replay passed. Nine offscreen captures matched M8.
+  The stale-file result now asks users to review failures before retrying.
+
+The journal holds both versions of the changed ranges with a 64 MiB
+change budget. A private copy may need space for the whole movie. A
+fragmented title edit kept the original fragment positions. A resize that
+would move fragments was refused. Unsupported XMP still uses ExifTool.
+Local tests simulated interruptions on generated files. Physical power
+cuts, network storage and live terminal font rendering remain untested.
