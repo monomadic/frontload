@@ -17,6 +17,9 @@ pub(crate) mod boxes;
 pub mod copy;
 #[path = "mp4_edit.rs"]
 pub(crate) mod edit;
+#[path = "mp4_headers.rs"]
+pub(crate) mod headers;
+pub use headers::{Layout, MovieTimes, layout, movie_times};
 
 /// Structural checks of finished MP4/MOV output: [`moover`].
 pub use moover as validate;

@@ -96,6 +96,25 @@ impl Transaction {
         Ok(())
     }
 
+    /// Restore the source mvhd creation and modification times to every
+    /// movie, track and media header in a private remux. Run before XMP.
+    /// Publication verifies the final headers again after any provider edits.
+    pub fn restore_movie_times(&self) -> Result<(), Cause> {
+        use std::os::unix::fs::MetadataExt;
+        self.check()?;
+        let path = self.output();
+        if self.verified_xmp.get().is_some() || !path.symlink_metadata()?.is_file() {
+            return Err("expected a private movie stage before XMP".into());
+        }
+        let mut file = File::options().read(true).write(true).open(path)?;
+        let meta = file.metadata()?;
+        if meta.nlink() != 1 || [meta.dev(), meta.ino()] == self.original[..2] {
+            return Err("expected an independent movie stage".into());
+        }
+        crate::mp4::headers::restore(&mut file, crate::mp4::movie_times(&self.path)?)?;
+        self.check()
+    }
+
     /// Restore the original movie packet with just the requested edits.
     /// Run after the container writer, including after a destructive remux.
     pub fn movie_xmp(&self, changes: &[(String, Vec<String>)]) -> Result<(), Cause> {
@@ -203,8 +222,11 @@ impl Transaction {
                 return Err(format!("unexpected metadata change at {}", d.path).into());
             }
         }
-        if remux && crate::chapters::read(&self.path)?.marks() != crate::chapters::read(self.output())?.marks() {
-            return Err("remux changed chapters".into());
+        if remux {
+            crate::mp4::headers::verify(&mut File::open(self.output())?, crate::mp4::movie_times(&self.path)?)?;
+            if crate::chapters::read(&self.path)?.marks() != crate::chapters::read(self.output())?.marks() {
+                return Err("remux changed chapters".into());
+            }
         }
         self.finish_checked(
             || Ok(()),

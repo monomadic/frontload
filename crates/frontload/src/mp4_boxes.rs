@@ -159,7 +159,11 @@ pub(crate) fn fits_front(tops: &[Top], at: usize, region: u64, used: u64) -> boo
 }
 
 pub(crate) fn top_level(f: &mut File) -> Result<Vec<Top>> {
-    let (tops, failure) = readable_prefix(f)?;
+    top_level_bounded(f, usize::MAX)
+}
+
+pub(crate) fn top_level_bounded(f: &mut File, limit: usize) -> Result<Vec<Top>> {
+    let (tops, failure) = prefix(f, limit)?;
     if let Some(e) = failure {
         return Err(e);
     }
@@ -167,10 +171,17 @@ pub(crate) fn top_level(f: &mut File) -> Result<Vec<Top>> {
 }
 
 pub(crate) fn readable_prefix(f: &mut File) -> Result<(Vec<Top>, Option<Error>)> {
+    prefix(f, usize::MAX)
+}
+
+fn prefix(f: &mut File, limit: usize) -> Result<(Vec<Top>, Option<Error>)> {
     let len = f.metadata()?.len();
     let mut out = Vec::new();
     let mut at = 0u64;
     while at < len {
+        if out.len() >= limit {
+            return unsupported("too many top-level boxes");
+        }
         if len - at < 8 {
             return Ok((out, Some(Error::Malformed(format!("{} stray bytes at the end", len - at).into()))));
         }

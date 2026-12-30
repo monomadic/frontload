@@ -891,3 +891,26 @@ fn restore_movie_rejects_unused_destination_keys_and_a_retargeted_track() {
         assert_eq!(std::fs::read(&dst).unwrap(), bytes);
     }
 }
+
+#[test]
+fn remux_times_require_a_private_stage_before_xmp() {
+    use frontload::metadata::tagform::Snapshot;
+    let src = temp("movie-time-source.mp4");
+    let neighbor = temp("movie-time-neighbor.mp4");
+    roomy(&src, Brand::Mp4);
+    roomy(&neighbor, Brand::Mp4);
+    let before = std::fs::read(&src).unwrap();
+    for path in [&src, &neighbor] {
+        let source = Snapshot::read_with_native_xmp(&src, None).unwrap().source;
+        let tx = source.begin_edit(&src).unwrap();
+        std::fs::hard_link(path, tx.output()).unwrap();
+        assert!(tx.restore_movie_times().is_err());
+    }
+    let source = Snapshot::read_with_native_xmp(&src, None).unwrap().source;
+    let tx = source.begin_edit(&src).unwrap();
+    std::fs::copy(&src, tx.output()).unwrap();
+    tx.restore_movie_times().unwrap();
+    tx.movie_xmp(&[]).unwrap();
+    assert!(tx.restore_movie_times().is_err());
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+}
