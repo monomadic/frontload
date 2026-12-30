@@ -1,9 +1,9 @@
 # Moving Tagform metadata handling into Frontload
 
-**M1–M7 complete.** Frontload handles metadata reads, edits, byte comparisons,
+**M1–M8 complete.** Frontload handles metadata reads, edits, byte comparisons,
 Matroska restoration, field clones and conversion mapping. Tagform still
 owns CLI policy, provider commands and stream copying. See the
-[public API](README.md#tagform-field-edits) and [tested limits](#m7-results).
+[public API](README.md#tagform-field-edits) and [tested limits](#m8-results).
 
 Track implementation in [Frontload](TASKS.md#tagform-metadata-migration) and
 [Tagform](https://github.com/monomadic/tagform/blob/main/TASKS.md#frontload-metadata-migration).
@@ -373,7 +373,7 @@ capabilities. The shared schema remains the sole storage definition.
   All ten offscreen PNGs matched byte for byte. Live terminal fonts were
   outside this check.
 
-#### Remaining compatibility paths
+#### Compatibility paths at M7
 
 The [Tagform fixtures](https://github.com/monomadic/tagform/blob/3130d776f5999bf9cd849bc229a867e4607fcfef/src/tags/fixtures.rs)
 exercise these paths on generated media. A preview selects the route once.
@@ -396,3 +396,46 @@ each stage. A regression disables the affected route for future plans by
 reverting its integration commit and lockfile. Recover an interrupted
 transaction with its owning writer before reopening. Never retry a failed
 write through the old backend or silently discard a pending edit.
+
+## M8 — Native movie XMP
+
+Read the Tagform fields, Dublin Core creator and rights by namespace URI.
+Treat a missing packet, an empty packet and an incomplete read separately.
+For staged writes, take the original XML from the locked source. Edit only
+the requested ranges, then check the staged packet and final revision.
+Keep malformed XML, ambiguous targets and unsupported RDF structures from
+triggering a destructive retry.
+
+### M8 results
+
+Frontload [`05789bc`](https://github.com/monomadic/frontload/commit/05789bcb2266a1a4474d0a69dc7f2b93507c1abc)
+and Tagform [`0f5cca6`](https://github.com/monomadic/tagform/commit/0f5cca6b51321254f0dbfc623ceafcb376ac30ab)
+cover top-level Adobe UUID and QuickTime `moov/udta/XMP_` packets.
+
+* Native tests cover all profile properties, lists, XML escaping, translated
+  titles, opaque siblings, date formatting, duplicate packets, extended
+  headers, removals and changes after verification. A clear may leave an
+  empty wrapper. Removing a translated title is refused.
+* ExifTool agreed on five generated MP4/MOV inputs before and after edits.
+  A real FFmpeg remux restored the MP4 packet byte for byte. A MOV remux
+  changed an unrelated QuickTime title and was refused without publication.
+  Five focused checks passed with FFmpeg and ffprobe available and no ExifTool.
+* The four Frontload crates passed 238 tests. Tagform passed 314 tests with
+  an empty tool search path and 360 with integration enabled. The local
+  corpus and real-media tests stayed opt-in.
+* The [replay](https://github.com/monomadic/tagform/tree/0f5cca6/tests/metadata)
+  passed all 25 fields, CLI reports, clone, conversion, low space and raw
+  restoration. All ten offscreen captures matched the pre-M8 run byte for
+  byte. The renderer still substitutes placeholders for private font glyphs.
+
+ExifTool still handles unknown properties and the single locked in-place
+edit. FFmpeg and ffprobe still handle compatibility remuxes, stream copying
+and independent media checks. See the [M7 table](#compatibility-paths-at-m7)
+for the other layout limits.
+
+## M9 — In-place compatibility
+
+Replace the ExifTool in-place path only after native edits demonstrate
+equivalent inode and extended attribute preservation, independent read-back,
+and recovery from interrupted mixed atom and XMP updates. Compare unsupported
+custom names separately. Preserve the original when a safe edit is unavailable.

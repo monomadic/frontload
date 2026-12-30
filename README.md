@@ -150,19 +150,22 @@ for Tagform’s field IDs, aliases and destinations. Callers of `frontload::tags
 keep their existing common names. The profile has no terminal or subprocess
 dependency.
 
-1. Read `Snapshot::read(path, provider)?`. The snapshot keeps scoped tags
-   alongside the file-wide `atoms` and `xmp` maps. For movies, supply a
-   `Provider` for XMP properties and compatibility reads. Without one, XMP
-   is unknown and the movie is read only. Check `source.read_only()` before
-   offering edits. A partial Matroska scan can still supply visible values.
+1. Read `Snapshot::read_with_native_xmp(path, provider)?` for scoped tags
+   and file-wide `atoms` and `xmp` maps. Frontload decodes common movie
+   properties. A `Provider` can supply unknown properties and uncommon
+   format tags. Check `source.read_only()` before offering edits. A missing
+   property reader for an unknown packet leaves `xmp` unset. The original
+   `Snapshot::read` retains its provider-only movie property behaviour.
 2. Use `lookup` and `dispute` to display values and disagreements. Check
    `conflicts` on staged fields and expand them with `keys`. Preview the
    result with `Source::preview_movie` or `Source::preview_matroska` on the
    same file revision. A pending journal needs separate recovery.
 3. For a staged edit, call `Source::begin_edit`. Use `Transaction::movie`
    or `Transaction::matroska` for native edits. A Matroska result of
-   `false` means no change. Run any required external remux or XMP step
-   on the staged output and independently read back the requested values.
+   `false` means no change. After a movie rewrite or external remux, call
+   `Transaction::movie_xmp` with the property edits. An empty list restores
+   the original packet unchanged. Use `movie_xmp_with` to supply a writer
+   for custom properties. Read back the requested values before publishing.
    `Transaction::publish` checks metadata changes, packets and file identity.
    For a single external in-place update, hold the handle returned by
    `Source::lock_in_place` throughout the operation. It provides no rollback.
@@ -173,7 +176,7 @@ separate output and checks layout. The client handles media copying,
 stream losses, consent and final publication. To copy exact stored records,
 use `metadata::diff` and `metadata::restore_matroska`. Raw restoration
 supports compatible Matroska tag groups and segment titles only.
-See the [tested routes and limits](TAGFORM-MIGRATION.md#m7-results).
+See the [tested routes and limits](TAGFORM-MIGRATION.md#m8-results).
 
 ## Trims
 

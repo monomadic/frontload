@@ -96,3 +96,5 @@ Record the tested revision and evidence for each stage. Keep raw tag callers com
 - [x] **M5.** Apply and verify each file in one transaction. Test staged XMP edits, stale sources, recovery, filesystem attributes, packet preservation and insufficient space.
 - [x] **M6.** Share selective cloning and conversion metadata mapping. Test device-key exclusions, field ownership, XMP-only fields, loss reporting and idempotence.
 - [x] **M7.** [Tagform `3130d77`](https://github.com/monomadic/tagform/commit/3130d776f5999bf9cd849bc229a867e4607fcfef) uses Frontload `6f67148`. [API](README.md#tagform-field-edits) and [results](TAGFORM-MIGRATION.md#m7-results) cover the shared corpus, affected crates, standalone build and remaining external tools.
+- [x] **M8.** [Native movie XMP](TAGFORM-MIGRATION.md#m8-results) for Tagform `0f5cca6` and Frontload `05789bc`. Test property reads, packet edits and byte preservation after a remux.
+- [ ] **M9.** Prove inode, attribute and recovery guarantees for mixed in-place movie edits before retiring the ExifTool route.
